@@ -12,16 +12,8 @@ permissions:
 
 jobs:
   build:
-    name: Build & Release (${{ matrix.platform }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: macos-14   # arm64 (Apple Silicon)
-            args: "--target aarch64-apple-darwin"
-          - platform: macos-13   # x86_64 (Intel)
-            args: "--target x86_64-apple-darwin"
-    runs-on: ${{ matrix.platform }}
+    name: Build & Release (macOS 双架构)
+    runs-on: macos-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -50,7 +42,8 @@ jobs:
       - name: Install frontend deps
         run: pnpm install --frozen-lockfile
 
-      - name: Build & Release
+      # 同一 runner 上交叉编译两个架构（tauri-action 会自动把产物上传到同一个 release）
+      - name: Build aarch64 (Apple Silicon)
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -59,4 +52,15 @@ jobs:
           releaseName: "WeiboLite ${{ github.ref_name }}"
           releaseDraft: true
           prerelease: false
-          args: ${{ matrix.args }}
+          args: --target aarch64-apple-darwin
+
+      - name: Build x86_64 (Intel)
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: "WeiboLite ${{ github.ref_name }}"
+          releaseDraft: true
+          prerelease: false
+          args: --target x86_64-apple-darwin
