@@ -1,0 +1,1065 @@
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
+use tokio::sync::Mutex;
+
+const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Jike/7.0.0";
+const DEFAULT_BUNDLE_ID: &str = "com.ruguoapp.jike";
+const DEFAULT_APP_VERSION: &str = "7.0.0";
+const DEFAULT_ENDPOINT: &str = "https://api.ruguoapp.com";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JikeAccount {
+    pub user_id: String,
+    pub username: String,
+    pub screen_name: String,
+    pub alias: String,
+    pub avatar_url: String,
+    pub access_token: String,
+    pub refresh_token: String,
+    pub device_id: String,
+    pub idfv: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JikeRepostTarget {
+    pub id: String,
+    pub content: String,
+    pub user_name: String,
+    pub user_id: String,
+    pub pictures: Vec<String>,
+    pub video_url: Option<String>,
+    pub video_cover: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JikePostItem {
+    pub id: String,
+    pub post_type: String,
+    pub content: String,
+    pub pictures: Vec<String>,
+    pub video_url: Option<String>,
+    pub video_cover: Option<String>,
+    pub user_name: String,
+    pub user_id: String,
+    pub user_avatar: String,
+    pub topic_name: Option<String>,
+    pub topic_id: Option<String>,
+    pub like_count: i64,
+    pub comment_count: i64,
+    pub repost_count: i64,
+    pub created_at: String,
+    pub post_url: String,
+    pub target: Option<JikeRepostTarget>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JikeFeedPage {
+    pub items: Vec<JikePostItem>,
+    pub load_more_key: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JikeReplyItem {
+    pub id: String,
+    pub content: String,
+    pub created_at: String,
+    pub user_id: String,
+    pub user_name: String,
+    pub reply_to_user_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JikeCommentItem {
+    pub id: String,
+    pub content: String,
+    pub created_at: String,
+    pub like_count: i64,
+    pub reply_count: i64,
+    pub liked: bool,
+    pub user_id: String,
+    pub user_name: String,
+    pub user_avatar: String,
+    pub target_id: String,
+    pub target_type: String,
+    pub replies: Vec<JikeReplyItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JikeCommentsPage {
+    pub comments: Vec<JikeCommentItem>,
+    pub load_more_key: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JikeNotificationItem {
+    pub id: String,
+    pub action_type: String,
+    pub content: String,
+    pub created_at: String,
+    pub user_name: String,
+    pub user_avatar: String,
+    pub reference_content: Option<String>,
+    pub target_id: Option<String>,
+    pub target_type: Option<String>,
+}
+
+/// 即刻圈子（话题）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JikeTopic {
+    pub id: String,
+    pub content: String,
+    pub brief_intro: String,
+    pub subscribers_count: i64,
+    pub thumbnail_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JikeTopicSearchPage {
+    pub topics: Vec<JikeTopic>,
+    pub load_more_key: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JikeTopicPage {
+    pub items: Vec<JikePostItem>,
+    pub load_more_key: Option<String>,
+}
+
+pub struct JikeManager {
+    account: Mutex<Option<JikeAccount>>,
+    client: reqwest::Client,
+}
+
+static MANAGER: OnceLock<Arc<JikeManager>> = OnceLock::new();
+
+pub fn get_jike_manager() -> Arc<JikeManager> {
+    MANAGER
+        .get_or_init(|| {
+            let client = reqwest::Client::builder()
+                .user_agent(DEFAULT_USER_AGENT)
+                .build()
+                .expect("jike client");
+            Arc::new(JikeManager {
+                account: Mutex::new(None),
+                client,
+            })
+        })
+        .clone()
+}
+
+fn config_path() -> Option<PathBuf> {
+    std::env::var("HOME")
+        .ok()
+        .map(PathBuf::from)
+        .map(|h| h.join(".config").join("jike-cli").join("config.json"))
+}
+
+impl JikeManager {
+    /// 从 ~/.config/jike-cli/config.json 加载账号
+    pub async fn load_account(&self) -> Option<JikeAccount> {
+        let mut guard = self.account.lock().await;
+        if let Some(ref acc) = *guard {
+            return Some(acc.clone());
+        }
+
+        let p = config_path()?;
+        if !p.exists() {
+            return None;
+        }
+
+        let content = tokio::fs::read_to_string(&p).await.ok()?;
+        let v: Value = serde_json::from_str(&content).ok()?;
+        let users = v.get("users").and_then(|u| u.as_array())?;
+        if users.is_empty() {
+            return None;
+        }
+
+        let active_alias = v.get("activeUser").and_then(|s| s.as_str());
+        let target = if let Some(alias) = active_alias {
+            users
+                .iter()
+                .find(|u| {
+                    u.get("alias").and_then(|s| s.as_str()) == Some(alias)
+                        || u.get("userId").and_then(|s| s.as_str()) == Some(alias)
+                })
+                .unwrap_or(&users[0])
+        } else {
+            &users[0]
+        };
+
+        let user_id = target.get("userId").and_then(|s| s.as_str()).unwrap_or("").to_string();
+        let username = target.get("username").and_then(|s| s.as_str()).unwrap_or("").to_string();
+        let screen_name = target.get("screenName").and_then(|s| s.as_str()).unwrap_or("即刻用户").to_string();
+        let alias = target.get("alias").and_then(|s| s.as_str()).unwrap_or("默认").to_string();
+        let access_token = target.get("accessToken").and_then(|s| s.as_str()).unwrap_or("").to_string();
+        let refresh_token = target.get("refreshToken").and_then(|s| s.as_str()).unwrap_or("").to_string();
+        let device_id = target.get("deviceId").and_then(|s| s.as_str()).unwrap_or("4653BFCE-9D54-471C-809C-422AC240DA7B").to_string();
+        let idfv = target.get("idfv").and_then(|s| s.as_str()).unwrap_or("5C5FC6BB-F6E6-4689-BB5A-E88763186C55").to_string();
+
+        let avatar_url = target
+            .pointer("/avatarImage/thumbnailUrl")
+            .or_else(|| target.pointer("/avatarImage/picUrl"))
+            .and_then(|s| s.as_str())
+            .unwrap_or("")
+            .to_string();
+
+        if access_token.is_empty() {
+            return None;
+        }
+
+        let acc = JikeAccount {
+            user_id,
+            username,
+            screen_name,
+            alias,
+            avatar_url,
+            access_token,
+            refresh_token,
+            device_id,
+            idfv,
+        };
+
+        *guard = Some(acc.clone());
+        Some(acc)
+    }
+
+    /// 保存更新后的 Token 回配置文件
+    pub async fn save_tokens(&self, acc: &JikeAccount) {
+        let p = match config_path() {
+            Some(p) => p,
+            None => return,
+        };
+        if let Ok(content) = tokio::fs::read_to_string(&p).await {
+            if let Ok(mut v) = serde_json::from_str::<Value>(&content) {
+                if let Some(users) = v.get_mut("users").and_then(|u| u.as_array_mut()) {
+                    for u in users {
+                        if u.get("userId").and_then(|s| s.as_str()) == Some(&acc.user_id)
+                            || u.get("alias").and_then(|s| s.as_str()) == Some(&acc.alias)
+                        {
+                            u["accessToken"] = json!(acc.access_token);
+                            u["refreshToken"] = json!(acc.refresh_token);
+                            break;
+                        }
+                    }
+                }
+                if let Ok(new_content) = serde_json::to_string_pretty(&v) {
+                    let _ = tokio::fs::write(&p, new_content).await;
+                }
+            }
+        }
+    }
+
+    /// 自动刷新 Token
+    pub async fn refresh_tokens(&self, acc: &mut JikeAccount) -> Result<(), String> {
+        let res = self
+            .client
+            .post(format!("{DEFAULT_ENDPOINT}/app_auth_tokens.refresh"))
+            .header("Content-Type", "application/json")
+            .header("x-jike-refresh-token", &acc.refresh_token)
+            .header("bundleid", DEFAULT_BUNDLE_ID)
+            .header("App-Version", DEFAULT_APP_VERSION)
+            .send()
+            .await
+            .map_err(|e| format!("刷新 Token 网络失败: {e}"))?;
+
+        let val: Value = res
+            .json()
+            .await
+            .map_err(|e| format!("解析刷新 Token 响应失败: {e}"))?;
+
+        if let Some(new_at) = val.get("x-jike-access-token").and_then(|s| s.as_str()) {
+            acc.access_token = new_at.to_string();
+        }
+        if let Some(new_rt) = val.get("x-jike-refresh-token").and_then(|s| s.as_str()) {
+            acc.refresh_token = new_rt.to_string();
+        }
+
+        self.save_tokens(acc).await;
+        Ok(())
+    }
+
+    /// 发起即刻 API 请求，支持 401 自动重试续期
+    pub async fn request_json(&self, path: &str, body: &Value) -> Result<Value, String> {
+        let mut acc = self
+            .load_account()
+            .await
+            .ok_or_else(|| "未检测到即刻已登录账号，请确保 ~/.config/jike-cli/config.json 存在".to_string())?;
+
+        let url = format!("{DEFAULT_ENDPOINT}{path}");
+
+        let send = |acc: &JikeAccount| {
+            self.client
+                .post(&url)
+                .header("Content-Type", "application/json")
+                .header("x-jike-access-token", &acc.access_token)
+                .header("x-jike-refresh-token", &acc.refresh_token)
+                .header("bundleid", DEFAULT_BUNDLE_ID)
+                .header("x-jike-device-id", &acc.device_id)
+                .header(
+                    "x-jike-device-properties",
+                    json!({ "idfv": acc.idfv }).to_string(),
+                )
+                .header("App-Version", DEFAULT_APP_VERSION)
+                .json(body)
+        };
+
+        let mut res = send(&acc).send().await.map_err(|e| format!("请求失败: {e}"))?;
+
+        // 401 自动续期一次重试
+        if res.status().as_u16() == 401 {
+            if let Ok(()) = self.refresh_tokens(&mut acc).await {
+                {
+                    let mut guard = self.account.lock().await;
+                    *guard = Some(acc.clone());
+                }
+                res = send(&acc).send().await.map_err(|e| format!("重试失败: {e}"))?;
+            }
+        }
+
+        if !res.status().is_success() {
+            let status = res.status();
+            let err_text = res.text().await.unwrap_or_default();
+            return Err(format!("接口返回错误 [{status}]: {err_text}"));
+        }
+
+        let json_val = res.json::<Value>().await.map_err(|e| format!("解析 JSON 失败: {e}"))?;
+        Ok(json_val)
+    }
+
+    /// 获取即刻动态中视频的高清播放直链
+    pub async fn get_video_url(&self, target_id: &str, target_type: &str) -> Option<String> {
+        let path = format!(
+            "/1.0/mediaMeta/interactive?id={target_id}&type={target_type}&trigger=user"
+        );
+        match self.request_json(&path, &json!({})).await {
+            Ok(v) => v.get("url").and_then(|s| s.as_str()).map(String::from),
+            Err(e) => {
+                eprintln!("[jike] get_video_url error for {target_id}: {e}");
+                None
+            }
+        }
+    }
+}
+
+/// 把即刻动态原始对象转换为前端统一的 JikePostItem
+pub fn map_jike_post(item: &Value) -> JikePostItem {
+    let d = item.get("detail").unwrap_or(item);
+
+    let id = d
+        .get("id")
+        .or_else(|| item.get("id"))
+        .and_then(|s| s.as_str())
+        .unwrap_or("")
+        .to_string();
+
+    let post_type = d
+        .get("type")
+        .or_else(|| item.get("type"))
+        .and_then(|s| s.as_str())
+        .unwrap_or("ORIGINAL_POST")
+        .to_string();
+
+    let content = d
+        .get("content")
+        .and_then(|s| s.as_str())
+        .unwrap_or("")
+        .to_string();
+
+    let mut pictures = Vec::new();
+    if let Some(pics) = d.get("pictures").and_then(|p| p.as_array()) {
+        for p in pics {
+            if let Some(u) = p
+                .get("middlePicUrl")
+                .or_else(|| p.get("picUrl"))
+                .or_else(|| p.get("thumbnailUrl"))
+                .and_then(|s| s.as_str())
+            {
+                if !u.is_empty() {
+                    pictures.push(u.to_string());
+                }
+            }
+        }
+    }
+
+    let video_cover = d
+        .pointer("/video/image/picUrl")
+        .or_else(|| d.pointer("/video/image/thumbnailUrl"))
+        .or_else(|| d.pointer("/video/coverUrl"))
+        .or_else(|| d.pointer("/video/thumbnailUrl"))
+        .and_then(|s| s.as_str())
+        .map(String::from);
+
+    let video_url = d
+        .pointer("/video/url")
+        .or_else(|| d.pointer("/video/playUrl"))
+        .and_then(|s| s.as_str())
+        .map(String::from);
+
+    let user = d
+        .get("user")
+        .or_else(|| item.get("user"))
+        .or_else(|| item.pointer("/users/0"));
+
+    let user_name = user
+        .and_then(|u| u.get("screenName"))
+        .and_then(|s| s.as_str())
+        .unwrap_or("即友")
+        .to_string();
+    let user_id = user
+        .and_then(|u| u.get("id").or_else(|| u.get("userId")))
+        .and_then(|s| s.as_str())
+        .unwrap_or("")
+        .to_string();
+    let user_avatar = user
+        .and_then(|u| {
+            u.pointer("/avatarImage/thumbnailUrl")
+                .or_else(|| u.pointer("/avatarImage/picUrl"))
+                .or_else(|| u.get("profileImageUrl"))
+        })
+        .and_then(|s| s.as_str())
+        .unwrap_or("")
+        .to_string();
+
+    let target = d
+        .get("target")
+        .or_else(|| item.get("target"))
+        .and_then(|t| {
+            let tid = t.get("id").and_then(|s| s.as_str()).unwrap_or("").to_string();
+            let tcontent = t.get("content").and_then(|s| s.as_str()).unwrap_or("").to_string();
+            let tuser = t.get("user");
+            let tuser_name = tuser
+                .and_then(|u| u.get("screenName"))
+                .and_then(|s| s.as_str())
+                .unwrap_or("即友")
+                .to_string();
+            let tuser_id = tuser
+                .and_then(|u| u.get("id").or_else(|| u.get("userId")))
+                .and_then(|s| s.as_str())
+                .unwrap_or("")
+                .to_string();
+            let mut tpics = Vec::new();
+            if let Some(pics) = t.get("pictures").and_then(|p| p.as_array()) {
+                for p in pics {
+                    if let Some(u) = p
+                        .get("middlePicUrl")
+                        .or_else(|| p.get("picUrl"))
+                        .or_else(|| p.get("thumbnailUrl"))
+                        .and_then(|s| s.as_str())
+                    {
+                        if !u.is_empty() {
+                            tpics.push(u.to_string());
+                        }
+                    }
+                }
+            }
+            let t_video_cover = t
+                .pointer("/video/image/picUrl")
+                .or_else(|| t.pointer("/video/image/thumbnailUrl"))
+                .or_else(|| t.pointer("/video/coverUrl"))
+                .or_else(|| t.pointer("/video/thumbnailUrl"))
+                .and_then(|s| s.as_str())
+                .map(String::from);
+            let t_video_url = t
+                .pointer("/video/url")
+                .or_else(|| t.pointer("/video/playUrl"))
+                .and_then(|s| s.as_str())
+                .map(String::from);
+
+            if tid.is_empty() && tcontent.is_empty() && tpics.is_empty() && t_video_cover.is_none() {
+                None
+            } else {
+                Some(JikeRepostTarget {
+                    id: tid,
+                    content: tcontent,
+                    user_name: tuser_name,
+                    user_id: tuser_id,
+                    pictures: tpics,
+                    video_url: t_video_url,
+                    video_cover: t_video_cover,
+                })
+            }
+        });
+
+    let topic = d.get("topic");
+    let topic_name = topic
+        .and_then(|t| t.get("content"))
+        .and_then(|s| s.as_str())
+        .map(String::from);
+    let topic_id = topic
+        .and_then(|t| t.get("id"))
+        .and_then(|s| s.as_str())
+        .map(String::from);
+
+    let like_count = d.get("likeCount").and_then(|n| n.as_i64()).unwrap_or(0);
+    let comment_count = d.get("commentCount").and_then(|n| n.as_i64()).unwrap_or(0);
+    let repost_count = d.get("repostCount").and_then(|n| n.as_i64()).unwrap_or(0);
+    let created_at = d
+        .get("createdAt")
+        .or_else(|| d.get("actionTime"))
+        .and_then(|s| s.as_str())
+        .unwrap_or("")
+        .to_string();
+
+    let post_url = format!("https://web.okjike.com/originalPost/{id}");
+
+    JikePostItem {
+        id,
+        post_type,
+        content,
+        pictures,
+        video_url,
+        video_cover,
+        user_name,
+        user_id,
+        user_avatar,
+        topic_name,
+        topic_id,
+        like_count,
+        comment_count,
+        repost_count,
+        created_at,
+        post_url,
+        target,
+    }
+}
+
+/// 拉取即刻关注流动态
+pub async fn get_following_feed(load_more_key: Option<String>) -> Result<JikeFeedPage, String> {
+    let mgr = get_jike_manager();
+    let mut body = json!({
+        "limit": 20
+    });
+    if let Some(ref k) = load_more_key {
+        if let Ok(parsed_k) = serde_json::from_str::<Value>(k) {
+            body["loadMoreKey"] = parsed_k;
+        } else {
+            body["loadMoreKey"] = json!(k);
+        }
+    }
+
+    let val = mgr
+        .request_json("/1.0/personalUpdate/followingUpdates", &body)
+        .await?;
+
+    let updates = val
+        .get("data")
+        .and_then(|d| d.as_array())
+        .cloned()
+        .unwrap_or_default();
+
+    let mut items: Vec<JikePostItem> = updates
+        .iter()
+        .filter(|u| {
+            // 过滤纯社交动作（如关注用户通知），保留原发、转发等真实内容动态
+            let act = u.get("action").and_then(|a| a.as_str());
+            act != Some("USER_FOLLOW")
+        })
+        .map(map_jike_post)
+        .filter(|p| {
+            // 过滤没有实质内容的空壳卡片
+            !p.content.trim().is_empty()
+                || !p.pictures.is_empty()
+                || p.video_cover.is_some()
+                || p.video_url.is_some()
+                || p.target.is_some()
+        })
+        .collect();
+
+    // 批量解析并补充视频播放直链
+    for p in &mut items {
+        if p.video_cover.is_some() && p.video_url.is_none() {
+            if let Some(v_url) = mgr.get_video_url(&p.id, &p.post_type).await {
+                p.video_url = Some(v_url);
+            }
+        }
+        if let Some(ref mut t) = p.target {
+            if t.video_cover.is_some() && t.video_url.is_none() {
+                if let Some(v_url) = mgr.get_video_url(&t.id, "ORIGINAL_POST").await {
+                    t.video_url = Some(v_url);
+                }
+            }
+        }
+    }
+
+    let next_key = val
+        .get("loadMoreKey")
+        .filter(|v| !v.is_null())
+        .map(|v| {
+            v.as_str().map(|s| s.to_string()).unwrap_or_else(|| v.to_string())
+        });
+
+    Ok(JikeFeedPage {
+        items,
+        load_more_key: next_key,
+    })
+}
+
+/// 拉取即刻推荐信息流（/1.0/recommendFeed/list）
+pub async fn get_recommend_feed(load_more_key: Option<String>) -> Result<JikeFeedPage, String> {
+    let mgr = get_jike_manager();
+    let mut body = json!({
+        "limit": 20
+    });
+    if let Some(ref k) = load_more_key {
+        if let Ok(parsed_k) = serde_json::from_str::<Value>(k) {
+            body["loadMoreKey"] = parsed_k;
+        } else {
+            body["loadMoreKey"] = json!(k);
+        }
+    } else {
+        body["trigger"] = json!("user");
+    }
+
+    let val = mgr
+        .request_json("/1.0/recommendFeed/list", &body)
+        .await?;
+
+    let list = val
+        .get("data")
+        .and_then(|d| d.as_array())
+        .cloned()
+        .unwrap_or_default();
+
+    let mut items: Vec<JikePostItem> = list
+        .iter()
+        .filter(|u| {
+            let ty = u.get("type").and_then(|t| t.as_str()).unwrap_or("");
+            // 保留原发与转发动态，过滤非内容推荐卡片
+            ty.is_empty() || ty == "ORIGINAL_POST" || ty == "REPOST"
+        })
+        .map(map_jike_post)
+        .filter(|p| {
+            !p.id.is_empty()
+                && (!p.content.trim().is_empty()
+                    || !p.pictures.is_empty()
+                    || p.video_cover.is_some()
+                    || p.video_url.is_some()
+                    || p.target.is_some())
+        })
+        .collect();
+
+    // 批量解析并补充视频播放直链
+    for p in &mut items {
+        if p.video_cover.is_some() && p.video_url.is_none() {
+            if let Some(v_url) = mgr.get_video_url(&p.id, &p.post_type).await {
+                p.video_url = Some(v_url);
+            }
+        }
+        if let Some(ref mut t) = p.target {
+            if t.video_cover.is_some() && t.video_url.is_none() {
+                if let Some(v_url) = mgr.get_video_url(&t.id, "ORIGINAL_POST").await {
+                    t.video_url = Some(v_url);
+                }
+            }
+        }
+    }
+
+    let next_key = val
+        .get("loadMoreKey")
+        .filter(|v| !v.is_null())
+        .map(|v| {
+            v.as_str().map(|s| s.to_string()).unwrap_or_else(|| v.to_string())
+        });
+
+    Ok(JikeFeedPage {
+        items,
+        load_more_key: next_key,
+    })
+}
+
+/// 拉取即刻通知列表
+pub async fn get_notifications(load_more_key: Option<String>) -> Result<Vec<JikeNotificationItem>, String> {
+    let mgr = get_jike_manager();
+    let mut body = json!({
+        "limit": 20
+    });
+    if let Some(ref k) = load_more_key {
+        body["loadMoreKey"] = json!(k);
+    }
+
+    let val = mgr.request_json("/1.0/notifications/list", &body).await?;
+    let list = val
+        .get("data")
+        .and_then(|d| d.as_array())
+        .cloned()
+        .unwrap_or_default();
+
+    let mut notifs = Vec::new();
+    for it in list {
+        let id = it.get("id").and_then(|s| s.as_str()).unwrap_or("").to_string();
+        let action_type = it.get("type").and_then(|s| s.as_str()).unwrap_or("").to_string();
+        let content = it
+            .get("content")
+            .or_else(|| it.pointer("/actionItem/content"))
+            .and_then(|s| s.as_str())
+            .unwrap_or("")
+            .to_string();
+        let created_at = it.get("createdAt").and_then(|s| s.as_str()).unwrap_or("").to_string();
+
+        let user = it.get("actionItem").and_then(|a| a.get("users")).and_then(|u| u.as_array()).and_then(|arr| arr.first());
+        let user_name = user
+            .and_then(|u| u.get("screenName"))
+            .and_then(|s| s.as_str())
+            .unwrap_or("即友")
+            .to_string();
+        let user_avatar = user
+            .and_then(|u| u.pointer("/avatarImage/thumbnailUrl").or_else(|| u.pointer("/avatarImage/picUrl")))
+            .and_then(|s| s.as_str())
+            .unwrap_or("")
+            .to_string();
+
+        let ref_content = it
+            .pointer("/referenceItem/content")
+            .and_then(|s| s.as_str())
+            .map(String::from);
+
+        let target_id = it
+            .pointer("/referenceItem/id")
+            .or_else(|| it.pointer("/actionItem/id"))
+            .and_then(|s| s.as_str())
+            .map(String::from);
+
+        let target_type = it
+            .pointer("/referenceItem/type")
+            .or_else(|| it.pointer("/actionItem/type"))
+            .and_then(|s| s.as_str())
+            .map(String::from);
+
+        notifs.push(JikeNotificationItem {
+            id,
+            action_type,
+            content,
+            created_at,
+            user_name,
+            user_avatar,
+            reference_content: ref_content,
+            target_id,
+            target_type,
+        });
+    }
+
+    Ok(notifs)
+}
+
+/// 拉取即刻单条动态的主评论列表
+pub async fn get_comments(
+    target_id: String,
+    target_type: Option<String>,
+    load_more_key: Option<String>,
+) -> Result<JikeCommentsPage, String> {
+    let mgr = get_jike_manager();
+    let tt = target_type.unwrap_or_else(|| "ORIGINAL_POST".to_string());
+    let mut body = json!({
+        "targetId": target_id,
+        "targetType": tt,
+        "order": "LIKES",
+        "limit": 20,
+    });
+    if let Some(ref k) = load_more_key {
+        if let Ok(parsed_k) = serde_json::from_str::<Value>(k) {
+            body["loadMoreKey"] = parsed_k;
+        } else {
+            body["loadMoreKey"] = json!(k);
+        }
+    }
+
+    let val = mgr.request_json("/1.0/comments/listPrimary", &body).await?;
+    let list = val
+        .get("data")
+        .and_then(|d| d.as_array())
+        .cloned()
+        .unwrap_or_default();
+
+    let mut comments = Vec::new();
+    for it in list {
+        let id = it.get("id").and_then(|s| s.as_str()).unwrap_or("").to_string();
+        let content = it.get("content").and_then(|s| s.as_str()).unwrap_or("").to_string();
+        let created_at = it.get("createdAt").and_then(|s| s.as_str()).unwrap_or("").to_string();
+        let like_count = it.get("likeCount").and_then(|n| n.as_i64()).unwrap_or(0);
+        let reply_count = it.get("replyCount").and_then(|n| n.as_i64()).unwrap_or(0);
+        let liked = it.get("liked").and_then(|b| b.as_bool()).unwrap_or(false);
+
+        let user = it.get("user");
+        let user_id = user.and_then(|u| u.get("id")).and_then(|s| s.as_str()).unwrap_or("").to_string();
+        let user_name = user.and_then(|u| u.get("screenName")).and_then(|s| s.as_str()).unwrap_or("即友").to_string();
+        let user_avatar = user
+            .and_then(|u| u.pointer("/avatarImage/thumbnailUrl").or_else(|| u.pointer("/avatarImage/picUrl")))
+            .and_then(|s| s.as_str())
+            .unwrap_or("")
+            .to_string();
+
+        let item_target_id = it.get("targetId").and_then(|s| s.as_str()).unwrap_or(&target_id).to_string();
+        let item_target_type = it.get("targetType").and_then(|s| s.as_str()).unwrap_or(&tt).to_string();
+
+        let mut replies = Vec::new();
+        if let Some(hr) = it.get("hotReplies").and_then(|r| r.as_array()) {
+            for r in hr {
+                let r_id = r.get("id").and_then(|s| s.as_str()).unwrap_or("").to_string();
+                let r_content = r.get("content").and_then(|s| s.as_str()).unwrap_or("").to_string();
+                let r_created_at = r.get("createdAt").and_then(|s| s.as_str()).unwrap_or("").to_string();
+                let r_user = r.get("user");
+                let r_user_id = r_user.and_then(|u| u.get("id")).and_then(|s| s.as_str()).unwrap_or("").to_string();
+                let r_user_name = r_user.and_then(|u| u.get("screenName")).and_then(|s| s.as_str()).unwrap_or("即友").to_string();
+                let r_reply_to = r
+                    .pointer("/replyToComment/user/screenName")
+                    .and_then(|s| s.as_str())
+                    .map(String::from);
+
+                replies.push(JikeReplyItem {
+                    id: r_id,
+                    content: r_content,
+                    created_at: r_created_at,
+                    user_id: r_user_id,
+                    user_name: r_user_name,
+                    reply_to_user_name: r_reply_to,
+                });
+            }
+        }
+
+        comments.push(JikeCommentItem {
+            id,
+            content,
+            created_at,
+            like_count,
+            reply_count,
+            liked,
+            user_id,
+            user_name,
+            user_avatar,
+            target_id: item_target_id,
+            target_type: item_target_type,
+            replies,
+        });
+    }
+
+    let next_key = val
+        .get("loadMoreKey")
+        .filter(|v| !v.is_null())
+        .map(|v| {
+            v.as_str().map(|s| s.to_string()).unwrap_or_else(|| v.to_string())
+        });
+
+    Ok(JikeCommentsPage {
+        comments,
+        load_more_key: next_key,
+    })
+}
+
+/// 发送即刻评论（支持回复某条具体评论）
+pub async fn add_comment(
+    target_id: String,
+    target_type: Option<String>,
+    content: String,
+    reply_to_comment_id: Option<String>,
+) -> Result<Value, String> {
+    let mgr = get_jike_manager();
+    let tt = target_type.unwrap_or_else(|| "ORIGINAL_POST".to_string());
+    let mut body = json!({
+        "targetId": target_id,
+        "targetType": tt,
+        "content": content,
+        "syncToPersonalUpdates": false,
+        "pictureKeys": []
+    });
+    if let Some(ref rid) = reply_to_comment_id {
+        if !rid.trim().is_empty() {
+            body["replyToCommentId"] = json!(rid);
+        }
+    }
+
+    mgr.request_json("/1.0/comments/add", &body).await
+}
+
+/// 点赞即刻评论
+pub async fn like_comment(comment_id: String, target_type: Option<String>) -> Result<Value, String> {
+    let mgr = get_jike_manager();
+    let tt = target_type.unwrap_or_else(|| "ORIGINAL_POST".to_string());
+    let body = json!({
+        "id": comment_id,
+        "targetType": tt
+    });
+    mgr.request_json("/1.0/comments/like", &body).await
+}
+
+/// 取消点赞即刻评论
+pub async fn unlike_comment(comment_id: String, target_type: Option<String>) -> Result<Value, String> {
+    let mgr = get_jike_manager();
+    let tt = target_type.unwrap_or_else(|| "ORIGINAL_POST".to_string());
+    let body = json!({
+        "id": comment_id,
+        "targetType": tt
+    });
+    mgr.request_json("/1.0/comments/unlike", &body).await
+}
+
+/// 发布一条即刻动态
+pub async fn create_post(content: String, topic_id: Option<String>) -> Result<Value, String> {
+    let mgr = get_jike_manager();
+    let mut body = json!({
+        "content": content
+    });
+    if let Some(tid) = topic_id {
+        if !tid.trim().is_empty() {
+            body["submitToTopic"] = json!(tid);
+        }
+    }
+
+    mgr.request_json("/1.0/originalPosts/create", &body).await
+}
+
+/// 点赞即刻动态
+pub async fn like_post(post_id: String, post_type: String) -> Result<Value, String> {
+    let mgr = get_jike_manager();
+    let body = json!({
+        "id": post_id,
+        "type": post_type
+    });
+
+    mgr.request_json("/1.0/likes/create", &body).await
+}
+
+/// 取消点赞即刻动态
+pub async fn unlike_post(post_id: String, post_type: String) -> Result<Value, String> {
+    let mgr = get_jike_manager();
+    let path = match post_type.as_str() {
+        "REPOST" => "/1.0/reposts/unlike",
+        _ => "/1.0/originalPosts/unlike",
+    };
+    let body = json!({
+        "id": post_id
+    });
+
+    mgr.request_json(path, &body).await
+}
+
+/// 把即刻圈子搜索结果转成 JikeTopic
+fn map_topic(t: &Value) -> JikeTopic {
+    JikeTopic {
+        id: t.get("id").and_then(|s| s.as_str()).unwrap_or("").to_string(),
+        content: t.get("content").and_then(|s| s.as_str()).unwrap_or("").to_string(),
+        brief_intro: t
+            .get("briefIntro")
+            .and_then(|s| s.as_str())
+            .unwrap_or("")
+            .to_string(),
+        subscribers_count: t.get("subscribersCount").and_then(|n| n.as_i64()).unwrap_or(0),
+        thumbnail_url: t
+            .get("thumbnailUrl")
+            .and_then(|s| s.as_str())
+            .unwrap_or("")
+            .to_string(),
+    }
+}
+
+/// 搜索即刻圈子
+pub async fn jike_topic_search(keywords: String, load_more_key: Option<String>) -> Result<JikeTopicSearchPage, String> {
+    let mgr = get_jike_manager();
+    let mut body = json!({
+        "type": "ALL",
+        "keywords": keywords,
+        "limit": 20
+    });
+    if let Some(ref k) = load_more_key {
+        if let Ok(parsed_k) = serde_json::from_str::<Value>(k) {
+            body["loadMoreKey"] = parsed_k;
+        } else {
+            body["loadMoreKey"] = json!(k);
+        }
+    }
+
+    let val = mgr.request_json("/1.0/users/topics/search", &body).await?;
+    let list = val
+        .get("data")
+        .and_then(|d| d.as_array())
+        .cloned()
+        .unwrap_or_default();
+
+    let topics: Vec<JikeTopic> = list.iter().map(map_topic).collect();
+
+    let next_key = val
+        .get("loadMoreKey")
+        .filter(|v| !v.is_null())
+        .map(|v| {
+            v.as_str()
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| v.to_string())
+        });
+
+    Ok(JikeTopicSearchPage {
+        topics,
+        load_more_key: next_key,
+    })
+}
+
+/// 拉取即刻圈子动态（tab: selected=精选 / square=广场）
+pub async fn jike_topic_feed(
+    topic_id: String,
+    tab: Option<String>,
+    load_more_key: Option<String>,
+) -> Result<JikeTopicPage, String> {
+    let mgr = get_jike_manager();
+    let tab_name = tab.unwrap_or_else(|| "selected".to_string());
+    let path = match tab_name.as_str() {
+        "square" => "/1.0/topics/tabs/square/feed",
+        _ => "/1.0/topics/tabs/selected/feed",
+    };
+
+    let mut body = json!({
+        "topicId": topic_id,
+        "limit": 20
+    });
+    if let Some(ref k) = load_more_key {
+        if let Ok(parsed_k) = serde_json::from_str::<Value>(k) {
+            body["loadMoreKey"] = parsed_k;
+        } else {
+            body["loadMoreKey"] = json!(k);
+        }
+    }
+
+    let val = mgr.request_json(path, &body).await?;
+    let list = val
+        .get("data")
+        .and_then(|d| d.as_array())
+        .cloned()
+        .unwrap_or_default();
+
+    let mut items: Vec<JikePostItem> = list.iter().map(map_jike_post).filter(|p| {
+        !p.content.trim().is_empty()
+            || !p.pictures.is_empty()
+            || p.video_cover.is_some()
+            || p.video_url.is_some()
+            || p.target.is_some()
+    }).collect();
+
+    // 补充视频播放直链
+    for p in &mut items {
+        if p.video_cover.is_some() && p.video_url.is_none() {
+            if let Some(v_url) = mgr.get_video_url(&p.id, &p.post_type).await {
+                p.video_url = Some(v_url);
+            }
+        }
+        if let Some(ref mut t) = p.target {
+            if t.video_cover.is_some() && t.video_url.is_none() {
+                if let Some(v_url) = mgr.get_video_url(&t.id, "ORIGINAL_POST").await {
+                    t.video_url = Some(v_url);
+                }
+            }
+        }
+    }
+
+    let next_key = val
+        .get("loadMoreKey")
+        .filter(|v| !v.is_null())
+        .map(|v| {
+            v.as_str()
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| v.to_string())
+        });
+
+    Ok(JikeTopicPage {
+        items,
+        load_more_key: next_key,
+    })
+}
