@@ -791,13 +791,31 @@ async fn jike_get_account() -> Result<Option<jike::JikeAccount>, String> {
 }
 
 #[tauri::command]
-async fn jike_get_following_feed(load_more_key: Option<String>) -> Result<jike::JikeFeedPage, String> {
-    jike::get_following_feed(load_more_key).await
+fn jike_get_snapshot(
+    state: tauri::State<'_, Arc<AppState>>,
+    id: String,
+) -> Option<jike::JikePostItem> {
+    state.archive.get_jike_snapshot(&id)
 }
 
 #[tauri::command]
-async fn jike_get_recommend_feed(load_more_key: Option<String>) -> Result<jike::JikeFeedPage, String> {
-    jike::get_recommend_feed(load_more_key).await
+async fn jike_get_following_feed(
+    state: tauri::State<'_, Arc<AppState>>,
+    load_more_key: Option<String>,
+) -> Result<jike::JikeFeedPage, String> {
+    let mut page = jike::get_following_feed(load_more_key).await?;
+    state.archive.record_jike_items(&mut page.items);
+    Ok(page)
+}
+
+#[tauri::command]
+async fn jike_get_recommend_feed(
+    state: tauri::State<'_, Arc<AppState>>,
+    load_more_key: Option<String>,
+) -> Result<jike::JikeFeedPage, String> {
+    let mut page = jike::get_recommend_feed(load_more_key).await?;
+    state.archive.record_jike_items(&mut page.items);
+    Ok(page)
 }
 
 #[tauri::command]
@@ -1039,6 +1057,7 @@ async fn fetch_image_bytes(raw: &str, cookie: Option<&str>) -> Result<(String, V
             }
         }
     } else if raw.contains("sinaimg.cn")
+        || raw.contains("sinajs.cn")
         || raw.contains("weibocdn.com")
         || raw.contains("video.weibo.com")
     {
@@ -1159,6 +1178,88 @@ fn write_image_bytes_to_clipboard(_bytes: &[u8]) -> Result<(), String> {
     Err("当前平台暂不支持原生图片剪贴板".into())
 }
 
+/// 下载私信/群聊附件到 ~/Downloads（带登录 Cookie，返回保存路径）
+#[tauri::command]
+async fn download_chat_file(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    url: String,
+    suggested_name: Option<String>,
+    choose_path: Option<bool>,
+) -> Result<String, String> {
+    use std::path::PathBuf;
+    use tauri_plugin_dialog::DialogExt;
+    let raw = normalize_image_url(&url);
+    let cookie = state.cfg().cookie;
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(60))
+        .build()
+        .map_err(|e| format!("创建下载客户端失败：{e}"))?;
+    let mut req = client.get(&raw).header("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Safari/605.1.15");
+    if !cookie.is_empty() {
+        req = req.header("Cookie", &cookie);
+    }
+    if raw.contains("upload.api.weibo.com") {
+        req = req.header("Referer", "https://api.weibo.com/chat/");
+    }
+    let resp = req.send().await.map_err(|e| format!("下载失败：{e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("下载失败：HTTP {}", resp.status()));
+    }
+    // 文件名：优先传入的建议名，否则从 Content-Disposition 解析，最后用 fid 兜底
+    let mut name = suggested_name.filter(|n| !n.is_empty()).unwrap_or_default();
+    if name.is_empty() {
+        if let Some(cd) = resp.headers().get(reqwest::header::CONTENT_DISPOSITION).and_then(|v| v.to_str().ok()) {
+            if let Some(start) = cd.find("filename=\"") {
+                let rest = &cd[start + 10..];
+                if let Some(end) = rest.find('"') {
+                    name = rest[..end].to_string();
+                }
+            } else if let Some(start) = cd.find("filename=") {
+                name = cd[start + 9..].split(';').next().unwrap_or("").trim().trim_matches('"').to_string();
+            }
+        }
+    }
+    if name.is_empty() {
+        let fid = raw.rsplit("fid=").next().unwrap_or("attachment");
+        name = format!("weibo_attachment_{fid}");
+    }
+    // 清理非法字符
+    name = name.chars().map(|c| if "\\/:*?\"<>|".contains(c) { '_' } else { c }).collect();
+    let bytes = resp.bytes().await.map_err(|e| format!("读取下载内容失败：{e}"))?;
+    let mut path: std::path::PathBuf;
+    if choose_path.unwrap_or(false) {
+        // Tauri 原生保存对话框（App 主线程弹出，可靠显示）
+        let (tx, rx) = tokio::sync::oneshot::channel::<Option<PathBuf>>();
+        app.dialog()
+            .file()
+            .set_file_name(&name)
+            .set_title("选择保存位置")
+            .save_file(move |p| {
+                let _ = tx.send(p.and_then(|fp| fp.into_path().ok()));
+            });
+        match rx.await.unwrap_or(None) {
+            Some(v) => path = v,
+            None => return Ok(String::new()), // 用户取消
+        }
+    } else {
+        let dir = dirs::download_dir().ok_or_else(|| "无法定位系统下载目录".to_string())?;
+        std::fs::create_dir_all(&dir).map_err(|e| format!("创建下载目录失败：{e}"))?;
+        path = dir.join(&name);
+        let mut i = 1;
+        while path.exists() {
+            let stem = std::path::Path::new(&name).file_stem().and_then(|s| s.to_str()).unwrap_or("weibo_attachment");
+            let ext = std::path::Path::new(&name).extension().and_then(|e| e.to_str()).unwrap_or("");
+            let new_name = if ext.is_empty() { format!("{stem} ({i})") } else { format!("{stem} ({i}).{ext}") };
+            path = dir.join(new_name);
+            i += 1;
+        }
+    }
+    std::fs::write(&path, &bytes).map_err(|e| format!("保存文件失败：{e}"))?;
+    let _ = std::process::Command::new("open").arg("-R").arg(&path).spawn();
+    Ok(path.to_string_lossy().to_string())
+}
+
 /// 下载（或命中内存缓存）并将图片直接写入 macOS 系统剪贴板（支持 PNG/JPEG/WebP/GIF 与私信加密图）
 #[tauri::command]
 async fn copy_image_to_clipboard(
@@ -1202,6 +1303,7 @@ async fn copy_image_to_clipboard(
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .register_asynchronous_uri_scheme_protocol("weiboimg", |_ctx, request, responder| {
             let client = shared_img_client();
             let mut raw = percent_decode(request.uri().path().trim_start_matches('/'));
@@ -1488,6 +1590,7 @@ pub fn run() {
             get_user_timeline,
             open_external,
             copy_image_to_clipboard,
+            download_chat_file,
             set_window_theme,
             get_current_user,
             get_users_brief,
@@ -1503,6 +1606,7 @@ pub fn run() {
             get_watched_members,
             get_archive_stats,
             jike_get_account,
+            jike_get_snapshot,
             jike_get_following_feed,
             jike_get_recommend_feed,
             jike_get_notifications,

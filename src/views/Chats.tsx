@@ -16,6 +16,7 @@ import type { ChatItem, ChatMessage, ChatSystemKind, UserBrief } from "../lib/ty
 import type { ContextMenuEntry } from "../components/ContextMenu";
 import type { LightboxItem, LightboxState } from "../components/Lightbox";
 import ChatInspector from "../components/ChatInspector";
+import WeiboEmoji from "../components/WeiboEmoji";
 import {
   IconArrowDown,
   IconBell,
@@ -23,6 +24,7 @@ import {
   IconCheck,
   IconClose,
   IconCopy,
+  IconDownload,
   IconCrown,
   IconExternal,
   IconFilter,
@@ -165,7 +167,7 @@ function ChatTextRenderer({
             </span>
           );
         }
-        return <Fragment key={i}>{part}</Fragment>;
+        return <Fragment key={i}><WeiboEmoji text={part} /></Fragment>;
       })}
     </>
   );
@@ -179,6 +181,7 @@ function ChatBubbleContent({
   onOpenUrl,
   onJumpToQuote,
   resolveQuoteAuthor,
+  onToast,
 }: {
   message: ChatMessage;
   onPreviewImage: (url: string, thumb?: string) => void;
@@ -190,6 +193,7 @@ function ChatBubbleContent({
     isDirectReplyLayer?: boolean
   ) => void;
   resolveQuoteAuthor?: (sourceMsg: ChatMessage, quote: WeiboQuoteItem) => string;
+  onToast?: (msg: string) => void;
 }) {
   const [expanded, setExpanded] = useState(false);
   const [isTruncated, setIsTruncated] = useState(false);
@@ -542,10 +546,73 @@ function ChatBubbleContent({
             const isVideo =
               m.media_type === 3 ||
               (!isLive && (m.url.endsWith(".mov") || m.url.endsWith(".mp4")));
+            const isFile = Boolean(m.file_name) || m.media_type === 4 || m.media_type === 5 || (m.media_type === 0 && Boolean(m.fid));
+            const downloadName = m.file_name || "";
+            const downloadUrl = m.url || m.preview_url;
+
+            // 通用 hover 下载按钮：任何媒体（图/视频/实况/文件）都能一键存到 ~/Downloads
+            const dlOverlay = (
+              <button
+                type="button"
+                className="media-dl-btn"
+                title="点击下载到 ~/Downloads · Shift+点击选择位置"
+                onClick={async (e) => {
+                  e.stopPropagation();
+                  e.preventDefault();
+                  onToast?.("正在下载，完成后会在 Finder 中定位…");
+                  try {
+                    const path = await api.downloadChatFile(downloadUrl, downloadName, e.shiftKey);
+                    if (path) onToast?.(`✅ 已下载：${path.split("/").pop()}`);
+                    else onToast?.("已取消下载");
+                  } catch (err) {
+                    onToast?.(`下载失败：${err}`);
+                  }
+                }}
+              >
+                <svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor" aria-hidden>
+                  <path d="M8 1a.75.75 0 0 1 .75.75v6.5l2.05-2.05a.75.75 0 1 1 1.06 1.06l-3.3 3.3a.75.75 0 0 1-1.06 0l-3.3-3.3a.75.75 0 1 1 1.06-1.06L7.25 8.25v-6.5A.75.75 0 0 1 8 1ZM2 12.75A.75.75 0 0 1 2.75 12h10.5a.75.75 0 0 1 0 1.5H2.75a.75.75 0 0 1-.75-.75Z"/>
+                </svg>
+              </button>
+            );
+
+            // 📎 文件附件卡片：显示文件名/大小 + 一键下载到 ~/Downloads
+            if (isFile && !isVideo && !isLive) {
+              const nm = m.file_name || `附件 ${m.fid}`;
+              const ext = nm.includes(".") ? nm.split(".").pop()!.toUpperCase() : "FILE";
+              const sz = m.file_size
+                ? m.file_size > 1048576
+                  ? `${(m.file_size / 1048576).toFixed(1)} MB`
+                  : `${Math.max(1, Math.round(m.file_size / 1024))} KB`
+                : "";
+              return (
+                <div key={idx} className="chat-media-item file">
+                  <button
+                    className="file-card"
+                    title={`下载 ${nm}`}
+                    onClick={async (e) => {
+                      onToast?.("正在下载，完成后会在 Finder 中定位…");
+                      try {
+                        const path = await api.downloadChatFile(m.url, nm, e.shiftKey);
+                        if (path) onToast?.(`✅ 已下载：${path.split("/").pop()}`);
+                        else onToast?.("已取消下载");
+                      } catch (err) { onToast?.(`下载失败：${err}`); }
+                    }}
+                  >
+                    <span className="file-ext">{ext.slice(0, 4)}</span>
+                    <span className="file-meta">
+                      <b>{nm}</b>
+                      <i>{sz || "点击下载"}</i>
+                    </span>
+                    <span className="file-dl">↓</span>
+                  </button>
+                </div>
+              );
+            }
 
             if (isVideo) {
               return (
-                <div key={idx} className="chat-media-item video">
+                <div key={idx} className="chat-media-item video has-dl">
+                  {dlOverlay}
                   <video
                     controls
                     playsInline
@@ -560,7 +627,8 @@ function ChatBubbleContent({
 
             if (isLive && m.live_photo_video_url) {
               return (
-                <div key={idx} className="chat-media-item live-photo">
+                <div key={idx} className="chat-media-item live-photo has-dl">
+                  {dlOverlay}
                   <span className="live-badge">LIVE</span>
                   <video
                     controls
@@ -580,7 +648,8 @@ function ChatBubbleContent({
             const thumbUrl =
               m.preview_url && m.preview_url !== fullUrl ? m.preview_url : undefined;
             return (
-              <div key={idx} className="chat-media-item pic">
+              <div key={idx} className="chat-media-item pic has-dl">
+                {dlOverlay}
                 <img
                   src={imgProxy(m.preview_url || m.url)}
                   alt="图片"
@@ -1044,6 +1113,27 @@ export default function Chats({
     (e: React.MouseEvent, url: string, thumb?: string) => {
       if (!url) return;
       showContextMenu(e, [
+        {
+          label: "下载到 Downloads",
+          icon: <IconDownload size={13} />,
+          onSelect: async () => {
+            onToast("正在下载，完成后会在 Finder 中定位…");
+            try {
+              const path = await api.downloadChatFile(url, "", false);
+              if (path) onToast(`✅ 已下载：${path.split("/").pop()}`);
+            } catch (err) { onToast(`下载失败：${err}`); }
+          },
+        },
+        {
+          label: "选择位置下载…",
+          icon: <IconDownload size={13} />,
+          onSelect: async () => {
+            try {
+              const path = await api.downloadChatFile(url, "", true);
+              if (path) onToast(`✅ 已保存：${path.split("/").pop()}`);
+            } catch (err) { onToast(`下载失败：${err}`); }
+          },
+        },
         {
           label: "复制图片",
           icon: <IconImage size={13} />,
@@ -2371,6 +2461,7 @@ export default function Chats({
                             onOpenUrl={onOpenUrl}
                             onJumpToQuote={handleJumpToQuote}
                             resolveQuoteAuthor={resolveQuoteAuthor}
+                            onToast={onToast}
                           />
                         </div>
                       </div>

@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import type { ReactNode } from "react";
+import WeiboEmoji from "./WeiboEmoji";
 
 /** 微博正文富文本：#话题# / @提及 / URL / <br> 换行都可识别。
  *  不再使用 innerHTML 注入原始 HTML（顺带消灭 XSS 面），
@@ -78,7 +79,7 @@ function linkifyText(
   while ((m = re.exec(text))) {
     if (m.index > last) {
       out.push(
-        <span key={`${keyPrefix}t${out.length}`}>{text.slice(last, m.index)}</span>
+        <span key={`${keyPrefix}t${out.length}`}><WeiboEmoji text={text.slice(last, m.index)} /></span>
       );
     }
     const [full, url, topic, mention] = m;
@@ -120,7 +121,7 @@ function linkifyText(
     last = m.index + full.length;
   }
   if (last < text.length) {
-    out.push(<span key={`${keyPrefix}t${out.length}`}>{text.slice(last)}</span>);
+    out.push(<span key={`${keyPrefix}t${out.length}`}><WeiboEmoji text={text.slice(last)} /></span>);
   }
   return out;
 }

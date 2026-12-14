@@ -89,8 +89,12 @@ async fn do_chat_messages(state: &Arc<AppState>, chat_id: &str, cursor: Option<&
     Ok(serde_json::to_value(page).unwrap_or_default())
 }
 
-async fn do_jike_feed(load_more_key: Option<String>) -> Result<Value, String> {
-    let page = jike::get_following_feed(load_more_key).await?;
+async fn do_jike_feed(
+    st: &Arc<AppState>,
+    load_more_key: Option<String>,
+) -> Result<Value, String> {
+    let mut page = jike::get_following_feed(load_more_key).await?;
+    st.archive.record_jike_items(&mut page.items);
     Ok(serde_json::to_value(page).unwrap_or_default())
 }
 
@@ -275,7 +279,7 @@ async fn rest_jike_feed(
     Query(q): Query<JikeFeedQuery>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     check_auth(&st, &headers)?;
-    match do_jike_feed(q.load_more_key).await {
+    match do_jike_feed(&st, q.load_more_key).await {
         Ok(v) => Ok(Json(v)),
         Err(e) => Err((StatusCode::BAD_REQUEST, Json(json!({"error": e})))),
     }
@@ -613,7 +617,7 @@ async fn call_tool(state: &Arc<AppState>, name: &str, args: &Value) -> Result<Va
         }
         "jike_get_feed" => {
             let key = args.get("load_more_key").and_then(|k| k.as_str()).map(String::from);
-            do_jike_feed(key).await
+            do_jike_feed(state, key).await
         }
         "jike_create_post" => {
             let content = args.get("content").and_then(|c| c.as_str()).unwrap_or_default();

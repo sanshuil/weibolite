@@ -14,6 +14,7 @@ import type {
   JikeCommentsPage,
   JikeFeedPage,
   JikeNotificationItem,
+  JikePostItem,
   JikeTopicPage,
   JikeTopicSearchPage,
   ResolvedLink,
@@ -121,6 +122,13 @@ export const api = {
       url,
       fallbackUrl: fallbackUrl || null,
     }),
+  /** 下载私信/群聊附件到 ~/Downloads（带登录 Cookie） */
+  downloadChatFile: (url: string, suggestedName?: string, choosePath?: boolean) =>
+    invoke<string>("download_chat_file", {
+      url,
+      suggestedName: suggestedName ?? null,
+      choosePath: choosePath ?? false,
+    }),
   /** 同步原生 macOS 窗口外观（light | dark | system） */
   setWindowTheme: (theme: string) => invoke<void>("set_window_theme", { theme }),
   /** 获取当前登录微博用户的头像与昵称 */
@@ -141,6 +149,7 @@ export const api = {
     invoke<JikeFeedPage>("jike_get_following_feed", { loadMoreKey: loadMoreKey || null }),
   jikeGetRecommendFeed: (loadMoreKey?: string | null) =>
     invoke<JikeFeedPage>("jike_get_recommend_feed", { loadMoreKey: loadMoreKey || null }),
+  jikeGetSnapshot: (id: string) => invoke<JikePostItem | null>("jike_get_snapshot", { id }),
   jikeGetNotifications: (loadMoreKey?: string | null) =>
     invoke<JikeNotificationItem[]>("jike_get_notifications", { loadMoreKey: loadMoreKey || null }),
   jikeCreatePost: (content: string, topicId?: string | null) =>
@@ -197,6 +206,7 @@ export function imgProxy(u?: string | null): string {
   if (
     u.startsWith("http") &&
     (u.includes("sinaimg.cn") ||
+      u.includes("sinajs.cn") ||
       u.includes("upload.api.weibo.com") ||
       u.includes("weibocdn.com") ||
       u.includes("video.weibo.com"))

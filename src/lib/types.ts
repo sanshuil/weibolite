@@ -143,6 +143,10 @@ export interface ChatMedia {
   url: string;
   preview_url: string;
   live_photo_video_url?: string;
+  /** 文件附件：文件名（从 msg 的 file_name/object_title 提取） */
+  file_name?: string;
+  /** 文件字节数 */
+  file_size?: number;
 }
 
 export interface ChatLink {
@@ -276,6 +280,8 @@ export interface JikePostItem {
   created_at: string;
   post_url: string;
   target?: JikeRepostTarget | null;
+  /** 本地归档：原动态已删除，此为快照留底 */
+  deleted_snapshot?: boolean;
 }
 
 export interface JikeFeedPage {

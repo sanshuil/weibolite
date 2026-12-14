@@ -187,6 +187,11 @@ pub struct ChatMedia {
     pub url: String,
     pub preview_url: String,
     pub live_photo_video_url: Option<String>,
+    /// 文件名（私信文件附件）
+    #[serde(default)]
+    pub file_name: Option<String>,
+    #[serde(default)]
+    pub file_size: Option<i64>,
 }
 
 /// 消息里解析出的链接卡（微博分享卡 / 网页卡 / 短链），前端渲染成可点胶囊
@@ -642,6 +647,23 @@ fn map_chat_message(it: &Value, group: bool, uid: &str) -> ChatMessage {
         )
     };
     let media_type = it.get("media_type").and_then(|v| v.as_i64()).unwrap_or(0);
+    // 文件附件：微博在 msg 的 file_name / object_title / name 里给文件名
+    let file_meta = it.get("file_info")
+        .or_else(|| it.get("attachment"))
+        .or_else(|| it.get("file"));
+    let file_name = it.get("file_name")
+        .or_else(|| it.get("object_title"))
+        .or_else(|| it.get("filename"))
+        .or_else(|| file_meta.and_then(|f| f.get("file_name")))
+        .or_else(|| file_meta.and_then(|f| f.get("filename")))
+        .or_else(|| file_meta.and_then(|f| f.get("name")))
+        .and_then(|v| v.as_str())
+        .filter(|v| !v.is_empty())
+        .map(|v| v.to_string());
+    let file_size = it.get("file_size").or_else(|| it.get("size"))
+        .or_else(|| file_meta.and_then(|f| f.get("file_size")))
+        .or_else(|| file_meta.and_then(|f| f.get("size")))
+        .and_then(|v| v.as_i64());
     let mut media_list = Vec::new();
 
     let mut fids: Vec<String> = Vec::new();
@@ -683,6 +705,8 @@ fn map_chat_message(it: &Value, group: bool, uid: &str) -> ChatMessage {
             url,
             preview_url,
             live_photo_video_url,
+            file_name: file_name.clone(),
+            file_size,
         });
     }
 
@@ -707,6 +731,8 @@ fn map_chat_message(it: &Value, group: bool, uid: &str) -> ChatMessage {
                             url: p.to_string(),
                             preview_url: p.to_string(),
                             live_photo_video_url: None,
+                            file_name: None,
+                            file_size: None,
                         });
                     }
                 }
@@ -735,6 +761,8 @@ fn map_chat_message(it: &Value, group: bool, uid: &str) -> ChatMessage {
                             url: p.to_string(),
                             preview_url: p.to_string(),
                             live_photo_video_url: None,
+                            file_name: None,
+                            file_size: None,
                         });
                     }
                 }

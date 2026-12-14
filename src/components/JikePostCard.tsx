@@ -13,6 +13,7 @@ import {
   IconTag,
 } from "./Icons";
 import { buildGallery, type LightboxState } from "./Lightbox";
+import WeiboEmoji from "./WeiboEmoji";
 
 const DEFAULT_AVATAR =
   "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='50' fill='%233a3a3c'/%3E%3Ccircle cx='50' cy='38' r='18' fill='%238e8e93'/%3E%3Cpath d='M22 82 C22 64 36 58 50 58 C64 58 78 64 78 82 Z' fill='%238e8e93'/%3E%3C/svg%3E";
@@ -265,6 +266,9 @@ export default function JikePostCard({
 
   return (
     <article className="card jike-post-card" onContextMenu={handleCardContextMenu}>
+      {p.deleted_snapshot && (
+        <div className="jike-deleted-banner">原动态已删除 · 本地快照留底</div>
+      )}
       <div className="jike-post-head">
         <img
           src={p.user_avatar || DEFAULT_AVATAR}
@@ -307,7 +311,7 @@ export default function JikePostCard({
         </button>
       </div>
 
-      {p.content && <div className="jike-post-content">{p.content}</div>}
+      {p.content && <div className="jike-post-content"><WeiboEmoji text={p.content} /></div>}
 
       {/* 转发的原动态 */}
       {p.target && (

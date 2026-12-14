@@ -5,6 +5,7 @@
 //! - 微博动态快照缓存（防秒删兜底 + 编辑历史对比）
 
 use crate::webdm::{ChatItem, ChatMessage};
+use crate::jike::JikePostItem;
 use crate::weibo::{WeiboEditVersion, WeiboItem};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -13,6 +14,7 @@ use std::sync::RwLock;
 
 const MAX_MESSAGES_PER_CHAT: usize = 5000;
 const MAX_WEIBO_SNAPSHOTS: usize = 2000;
+const MAX_JIKE_SNAPSHOTS: usize = 2000;
 
 fn now_secs() -> i64 {
     std::time::SystemTime::now()
@@ -165,6 +167,20 @@ struct ArchivedWeibo {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+struct JikeCacheFile {
+    #[serde(default)]
+    items: HashMap<String, JikePostItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+struct JikeCacheMeta {
+    #[serde(default)]
+    deleted_ids: Vec<String>,
+    #[serde(default)]
+    last_seen: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 struct WeiboCacheFile {
     items: HashMap<String, ArchivedWeibo>,
 }
@@ -209,6 +225,8 @@ pub struct ArchiveStats {
     pub recalled_messages: usize,
     pub archived_weibos: usize,
     pub edited_weibos: usize,
+    #[serde(default)]
+    pub archived_jikes: usize,
 }
 
 pub struct ArchiveStore {
@@ -216,6 +234,7 @@ pub struct ArchiveStore {
     meta: RwLock<ArchiveMeta>,
     chats: RwLock<HashMap<String, BTreeMap<u128, ChatMessage>>>,
     weibos: RwLock<HashMap<String, ArchivedWeibo>>,
+    jikes: RwLock<HashMap<String, JikePostItem>>,
 }
 
 impl ArchiveStore {
@@ -228,6 +247,12 @@ impl ArchiveStore {
 
         let weibo_path = root_dir.join("weibo_cache.json");
         let weibo_file: WeiboCacheFile = std::fs::read(&weibo_path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+
+        let jike_path = root_dir.join("jike_cache.json");
+        let jike_file: JikeCacheFile = std::fs::read(&jike_path)
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
@@ -265,6 +290,7 @@ impl ArchiveStore {
             meta: RwLock::new(meta),
             chats: RwLock::new(chats_map),
             weibos: RwLock::new(weibo_file.items),
+            jikes: RwLock::new(jike_file.items),
         }
     }
 
@@ -1023,6 +1049,30 @@ impl ArchiveStore {
         }
     }
 
+
+    /// 记录即刻动态快照（防删除留底）
+    pub fn record_jike_items(&self, items: &mut [JikePostItem]) {
+        if items.is_empty() { return; }
+        if let Ok(mut map) = self.jikes.write() {
+            for item in items.iter() {
+                if item.id.trim().is_empty() { continue; }
+                let clean = item.clone();
+                map.insert(item.id.clone(), clean);
+            }
+            if map.len() > MAX_JIKE_SNAPSHOTS {
+                let remove_n = map.len() - MAX_JIKE_SNAPSHOTS;
+                let keys: Vec<String> = map.keys().take(remove_n).cloned().collect();
+                for k in keys { map.remove(&k); }
+            }
+            let _ = write_json_atomic(&self.root_dir.join("jike_cache.json"), &JikeCacheFile { items: map.clone() });
+        }
+    }
+
+    /// 即刻动态详情失败时，从本地快照兜底
+    pub fn get_jike_snapshot(&self, id: &str) -> Option<JikePostItem> {
+        self.jikes.read().ok().and_then(|m| m.get(id).cloned())
+    }
+
     /// 微博详情接口失败时（秒删 / 仅自己可见 / 无权限），从本地快照兜底返回
     pub fn get_weibo_snapshot(&self, id: &str) -> Option<WeiboItem> {
         let mut dirty = false;
@@ -1052,6 +1102,7 @@ impl ArchiveStore {
 
     /// 归档统计（供设置页展示）
     pub fn stats(&self) -> ArchiveStats {
+        let archived_jikes = self.jikes.read().map(|m| m.len()).unwrap_or(0);
         let (archived_chats, archived_messages, recalled_messages) = self
             .chats
             .read()
@@ -1081,6 +1132,7 @@ impl ArchiveStore {
             recalled_messages,
             archived_weibos,
             edited_weibos,
+            archived_jikes,
         }
     }
 }
