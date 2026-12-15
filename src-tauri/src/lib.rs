@@ -790,6 +790,157 @@ async fn jike_get_account() -> Result<Option<jike::JikeAccount>, String> {
     Ok(mgr.load_account().await)
 }
 
+/// 网页版登录页的注入脚本：扫码成功后 web.okjike.com 会把 token 写进 localStorage，
+/// 轮询读到后跳转到一个保留域名，由 `on_navigation` 截获（导航被取消，不会真的发出请求）。
+const JIKE_LOGIN_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36";
+
+const JIKE_LOGIN_SCRIPT: &str = r##"
+(function () {
+  // 即刻网页会拦截它识别不了的浏览器：伪装成 Chrome
+  try {
+    var ua = "__UA__";
+    Object.defineProperty(navigator, "userAgent", { get: function () { return ua; } });
+    Object.defineProperty(navigator, "appVersion", { get: function () { return ua.slice(8); } });
+    Object.defineProperty(navigator, "vendor", { get: function () { return "Google Inc."; } });
+    if (!window.chrome) window.chrome = { runtime: {} };
+  } catch (e) {}
+  if (location.hostname !== "web.okjike.com") return;
+  if (window.__wlJikeWatch) return;
+  window.__wlJikeWatch = true;
+  var KEYS = ["JK_ACCESS_TOKEN", "JK_REFRESH_TOKEN"];
+  // 每次打开登录窗口都从二维码开始：清掉上次残留的网页会话（可能已过期，也便于换号）
+  try {
+    if (!sessionStorage.getItem("__wlFresh")) {
+      sessionStorage.setItem("__wlFresh", "1");
+      KEYS.forEach(function (k) { localStorage.removeItem(k); });
+    }
+  } catch (e) {}
+  var sent = false;
+  function check() {
+    if (sent) return;
+    try {
+      var at = localStorage.getItem(KEYS[0]);
+      var rt = localStorage.getItem(KEYS[1]);
+      if (!at || !rt) return;
+      sent = true;
+      var did = localStorage.getItem("JK_DEVICE_ID") || "";
+      // 凭据交给 App 后不在网页存储里留副本
+      KEYS.forEach(function (k) { localStorage.removeItem(k); });
+      try {
+        var mask = document.createElement("div");
+        var dark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+        mask.textContent = "✓ 登录成功，正在保存…";
+        mask.style.cssText = "position:fixed;inset:0;z-index:2147483647;display:flex;align-items:center;justify-content:center;font:500 15px -apple-system,sans-serif;background:" + (dark ? "#1c1c1e" : "#fff") + ";color:" + (dark ? "#f2f2f7" : "#1c1c1e") + ";";
+        document.documentElement.appendChild(mask);
+      } catch (e) {}
+      var q = "at=" + encodeURIComponent(at) + "&rt=" + encodeURIComponent(rt) + "&did=" + encodeURIComponent(did);
+      window.location.href = "https://jike-login.weibolite.invalid/?" + q;
+    } catch (e) {}
+  }
+  // 写入 token 的瞬间就截获，轮询只作兜底
+  try {
+    var rawSet = Storage.prototype.setItem;
+    Storage.prototype.setItem = function () {
+      var r = rawSet.apply(this, arguments);
+      setTimeout(check, 0);
+      return r;
+    };
+  } catch (e) {}
+  setInterval(check, 400);
+})();
+"##;
+
+/// 打开即刻网页版登录窗口（用即刻 App 扫码），登录成功后保存凭据并关闭窗口，
+/// 通过 `jike-login-done` 事件通知前端。网页里已有有效会话时会直接完成。
+#[tauri::command]
+async fn open_jike_login_window(app: tauri::AppHandle) -> Result<(), String> {
+    use tauri::{Emitter, WebviewUrl};
+
+    if let Some(w) = app.get_webview_window("jike-login") {
+        let _ = w.set_focus();
+        return Ok(());
+    }
+    let url: tauri::Url = "https://web.okjike.com/login"
+        .parse()
+        .map_err(|e| format!("解析即刻登录地址失败：{e}"))?;
+
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(String, String, String)>();
+    let win = tauri::WebviewWindowBuilder::new(&app, "jike-login", WebviewUrl::External(url))
+        .title("登录即刻 · 用即刻 App 扫码")
+        .inner_size(800.0, 680.0)
+        .center()
+        .min_inner_size(640.0, 560.0)
+        // 即刻网页只放行它认识的新版浏览器，WKWebView 会被判为“Safari v”
+        .user_agent(JIKE_LOGIN_UA)
+        .initialization_script(JIKE_LOGIN_SCRIPT.replace("__UA__", JIKE_LOGIN_UA))
+        .on_navigation(move |url| {
+            if url.host_str() != Some("jike-login.weibolite.invalid") {
+                return true;
+            }
+            let get = |k: &str| {
+                url.query_pairs()
+                    .find(|(name, _)| name == k)
+                    .map(|(_, v)| v.into_owned())
+                    .unwrap_or_default()
+            };
+            let _ = tx.send((get("at"), get("rt"), get("did")));
+            false
+        })
+        .build()
+        .map_err(|e| format!("打开即刻登录窗口失败：{e}"))?;
+
+    let app2 = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let mgr = jike::get_jike_manager();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(600);
+        let mut result: Result<jike::JikeAccount, String> =
+            Err("登录超时（10 分钟）未检测到即刻会话，请重试".into());
+        loop {
+            let msg = tokio::select! {
+                m = rx.recv() => m,
+                _ = tokio::time::sleep_until(deadline) => break,
+            };
+            // 通道关闭 = 窗口被用户关掉（导航回调随 webview 一起释放）
+            let Some((at, rt, did)) = msg else {
+                if result.is_err() {
+                    result = Err("登录窗口已关闭，未完成即刻登录".into());
+                }
+                break;
+            };
+            match mgr.login_with_tokens(at, rt, Some(did)).await {
+                Ok(acc) => {
+                    result = Ok(acc);
+                    break;
+                }
+                Err(e) => {
+                    // 网页里残留的是失效会话：清掉后重新加载登录页，继续等扫码
+                    eprintln!("[jike-login] stale tokens: {e}");
+                    result = Err(e);
+                    let _ = win.eval(
+                        "localStorage.removeItem('JK_ACCESS_TOKEN');localStorage.removeItem('JK_REFRESH_TOKEN');window.location.replace('https://web.okjike.com/login');",
+                    );
+                }
+            }
+        }
+        let _ = win.close();
+        let payload = match result {
+            Ok(acc) => serde_json::json!({"ok": true, "screen_name": acc.screen_name, "user_id": acc.user_id}),
+            Err(e) => serde_json::json!({"ok": false, "error": e}),
+        };
+        let _ = app2.emit("jike-login-done", payload);
+    });
+
+    Ok(())
+}
+
+#[tauri::command]
+async fn jike_logout(app: tauri::AppHandle) -> Result<(), String> {
+    use tauri::Emitter;
+    jike::get_jike_manager().logout().await?;
+    let _ = app.emit("jike-account-changed", ());
+    Ok(())
+}
+
 #[tauri::command]
 fn jike_get_snapshot(
     state: tauri::State<'_, Arc<AppState>>,
@@ -1425,6 +1576,7 @@ pub fn run() {
                 .app_data_dir()
                 .expect("cannot resolve app data dir");
             let config_path = data_dir.join("config.json");
+            jike::init_app_account_path(&data_dir);
             let st = Arc::new(AppState::load(config_path));
             let _ = crate::state::GLOBAL_STATE.set(st.clone());
 
@@ -1606,6 +1758,8 @@ pub fn run() {
             get_watched_members,
             get_archive_stats,
             jike_get_account,
+            open_jike_login_window,
+            jike_logout,
             jike_get_snapshot,
             jike_get_following_feed,
             jike_get_recommend_feed,

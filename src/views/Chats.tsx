@@ -709,6 +709,14 @@ export default function Chats({
   const [loadingHistory, setLoadingHistory] = useState(false);
   const [hasMoreHistory, setHasMoreHistory] = useState(true);
   const [msgInput, setMsgInput] = useState("");
+  const msgInputRef = useRef<HTMLTextAreaElement>(null);
+  // 输入框随内容增高（1~8 行），发送/切换会话后自动回落
+  useLayoutEffect(() => {
+    const el = msgInputRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight + 2, 180)}px`;
+  }, [msgInput]);
   const [sending, setSending] = useState(false);
   const [autoPoll, setAutoPoll] = useState(false);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
@@ -2331,6 +2339,17 @@ export default function Chats({
                   const showDay =
                     idx === 0 || dayKeyOf(m) !== dayKeyOf(visibleMessages[idx - 1]);
                   const isHighlighted = highlightMsgId === m.id;
+                  // 同一人 5 分钟内的连续发言合并成一组：只在首条显示头像、昵称和时间
+                  const prev = idx > 0 ? visibleMessages[idx - 1] : null;
+                  const grouped = Boolean(
+                    prev &&
+                      !showDay &&
+                      !(prev.system_kind && !prev.recalled) &&
+                      prev.is_self === m.is_self &&
+                      (prev.sender_id || prev.sender || "") === (m.sender_id || m.sender || "") &&
+                      Math.abs((weiboTime(m.created_at) || 0) - (weiboTime(prev.created_at) || 0)) <
+                        5 * 60 * 1000
+                  );
 
                   // 未被屏蔽的纯系统提示条用居中极简样式渲染
                   if (m.system_kind && !m.recalled) {
@@ -2368,11 +2387,16 @@ export default function Chats({
                       <div
                         data-msg-id={m.id}
                         className={`msg-bubble-wrapper ${m.is_self ? "self" : "other"} ${
-                          isHighlighted ? "msg-jump-highlight" : ""
-                        }`}
+                          grouped ? "grouped" : ""
+                        } ${isHighlighted ? "msg-jump-highlight" : ""}`}
+                        title={grouped ? prettyTime(m.created_at) : undefined}
                         onContextMenu={(e) => handleMessageContextMenu(e, m)}
                       >
-                        {!m.is_self ? (
+                        {grouped ? (
+                          !m.is_self || currentUser?.avatar ? (
+                            <span className="msg-avatar-spacer" aria-hidden="true" />
+                          ) : null
+                        ) : !m.is_self ? (
                           <img
                             className={`msg-avatar ${canOpenProfile ? "clickable" : ""}`}
                             src={imgProxy(m.avatar || DEFAULT_AVATAR)}
@@ -2412,6 +2436,7 @@ export default function Chats({
                           />
                         ) : null}
                         <div className="msg-body">
+                          {!grouped && (
                           <div className={`msg-sender-line ${m.is_self ? "self" : ""}`}>
                             {m.is_self ? (
                               <>
@@ -2454,6 +2479,7 @@ export default function Chats({
                               </>
                             )}
                           </div>
+                          )}
                           <ChatBubbleContent
                             message={m}
                             onPreviewImage={handlePreviewImage}
@@ -2518,6 +2544,7 @@ export default function Chats({
                     ? `发消息到「${activeChat.title}」…`
                     : `给 ${activeChat.title} 发私信…`
                 }
+                ref={msgInputRef}
                 value={msgInput}
                 onChange={(e) => setMsgInput(e.target.value)}
                 onKeyDown={(e) => {
@@ -2527,7 +2554,7 @@ export default function Chats({
                     sendMsg();
                   }
                 }}
-                rows={3}
+                rows={1}
               />
               <div className="input-bar-foot">
                 <span className="tip">

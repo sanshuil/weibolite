@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import {
   IconCheck,
@@ -13,7 +13,7 @@ import {
 import ViewToolbar from "../components/ViewToolbar";
 import { api } from "../lib/api";
 import type { DensityMode, ThemeMode, UiPreferences } from "../lib/preferences";
-import type { AgentStatus, ArchiveStats, Config } from "../lib/types";
+import type { AgentStatus, ArchiveStats, Config, JikeAccount } from "../lib/types";
 
 interface Props {
   onToast: (msg: string) => void;
@@ -36,6 +36,9 @@ export default function Settings({
   const [agentStat, setAgentStat] = useState<AgentStatus | null>(null);
   const [archiveStat, setArchiveStat] = useState<ArchiveStats | null>(null);
   const [loggingIn, setLoggingIn] = useState(false);
+  const [jikeAccount, setJikeAccount] = useState<JikeAccount | null>(null);
+  const [jikeLoggingIn, setJikeLoggingIn] = useState(false);
+  const jikeLoginPending = useRef(false);
   const [saving, setSaving] = useState(false);
   const [showCookieEditor, setShowCookieEditor] = useState(false);
   const [cookieCheck, setCookieCheck] = useState<{
@@ -66,6 +69,15 @@ export default function Settings({
     } catch (e) {
       onToast(`加载配置失败：${e}`);
     }
+    loadJikeAccount();
+  }
+
+  async function loadJikeAccount() {
+    try {
+      setJikeAccount(await api.jikeGetAccount());
+    } catch {
+      setJikeAccount(null);
+    }
   }
 
   useEffect(() => {
@@ -83,8 +95,25 @@ export default function Settings({
         onConfigUpdated();
       }
     );
+    const unJike = listen<{ ok: boolean; screen_name?: string; error?: string }>(
+      "jike-login-done",
+      (e) => {
+        const mine = jikeLoginPending.current;
+        jikeLoginPending.current = false;
+        setJikeLoggingIn(false);
+        if (mine) {
+          onToast(
+            e.payload.ok
+              ? `即刻登录成功：${e.payload.screen_name || ""}`
+              : `即刻登录失败：${e.payload.error}`
+          );
+        }
+        loadJikeAccount();
+      }
+    );
     return () => {
       un.then((f) => f());
+      unJike.then((f) => f());
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -123,7 +152,31 @@ export default function Settings({
     }
   }
 
+  async function handleJikeLogin() {
+    setJikeLoggingIn(true);
+    jikeLoginPending.current = true;
+    try {
+      await api.openJikeLoginWindow();
+      onToast("已打开即刻登录窗口，请用即刻 App 扫码～");
+    } catch (e) {
+      jikeLoginPending.current = false;
+      setJikeLoggingIn(false);
+      onToast(String(e));
+    }
+  }
+
+  async function handleJikeLogout() {
+    try {
+      await api.jikeLogout();
+      onToast("已退出即刻登录");
+    } catch (e) {
+      onToast(String(e));
+    }
+    loadJikeAccount();
+  }
+
   const loggedIn = Boolean(cfg?.uid);
+  const jikeWebLogin = jikeAccount?.source === "web";
 
   const themes: { id: ThemeMode; label: string; icon: React.ReactNode }[] = [
     { id: "system", label: "跟随系统", icon: <IconMonitor size={13} /> },
@@ -279,6 +332,65 @@ export default function Settings({
                         onChange={(e) => setCfg({ ...cfg, cookie: e.target.value })}
                       />
                     )}
+                  </div>
+                </div>
+              </section>
+
+              {/* 即刻账号 */}
+              <section className="mac-settings-group">
+                <h2 className="mac-settings-heading">
+                  <IconKey size={13} />
+                  <span>即刻账号</span>
+                </h2>
+                <div className="mac-inset-list">
+                  <div className="mac-setting-row">
+                    <div className="mac-setting-account">
+                      {jikeAccount?.avatar_url && (
+                        <img
+                          className="mac-setting-avatar"
+                          src={jikeAccount.avatar_url}
+                          alt=""
+                          referrerPolicy="no-referrer"
+                          onError={(e) => {
+                            e.currentTarget.style.display = "none";
+                          }}
+                        />
+                      )}
+                      <div className="mac-setting-label">
+                        <div className="mac-setting-title">
+                          {jikeAccount
+                            ? jikeAccount.screen_name || jikeAccount.username || "即刻用户"
+                            : "登录状态"}
+                        </div>
+                        <div className="mac-setting-desc">
+                          {jikeAccount
+                            ? jikeWebLogin
+                              ? "已通过 App 内扫码登录，凭据仅保存在本机"
+                              : "正在使用 jike-cli 的本地凭据，也可以扫码登录其他账号"
+                            : jikeLoggingIn
+                              ? "登录窗口已打开，请用即刻 App 扫描二维码"
+                              : "尚未登录即刻，用即刻 App 扫码即可登录"}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="mac-setting-control-inline">
+                      <span className={`mac-status-pill ${jikeAccount ? "ok" : "warn"}`}>
+                        {jikeAccount ? "已登录" : "未登录"}
+                      </span>
+                      {jikeWebLogin && (
+                        <button type="button" disabled={jikeLoggingIn} onClick={handleJikeLogout}>
+                          退出登录
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="primary"
+                        disabled={jikeLoggingIn}
+                        onClick={handleJikeLogin}
+                      >
+                        {jikeLoggingIn ? "等待扫码…" : jikeAccount ? "切换账号" : "扫码登录"}
+                      </button>
+                    </div>
                   </div>
                 </div>
               </section>

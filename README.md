@@ -105,8 +105,9 @@ open /Applications/weibo-mac.app
    - App 会自动读取 webview 的 cookie 存储（含 httpOnly 的 `SUB`），并同步 `m.weibo.cn` 与 `weibo.com` 两个域的会话，合并为单条 cookie 保存。
    - 也可手动粘贴浏览器 `Cookie` 请求头。
 2. **即刻**
-   - 复用本机已有的 `~/.config/jike-cli/config.json` 凭据，无需重复登录。
-   - access token 过期时自动刷新并回写配置文件。
+   - 打开 App → 设置 → 即刻账号 → 「扫码登录」，在弹窗内用即刻 App 扫码；凭据保存在 App 数据目录的 `jike_account.json`（权限 0600）。
+   - 未在 App 内登录时，会复用本机已有的 `~/.config/jike-cli/config.json` 凭据。
+   - access token 过期时自动刷新并回写对应的凭据文件。
 3. **Agent 服务**
    - 默认监听 `127.0.0.1:27149`，可选 Bearer Token 鉴权。
 

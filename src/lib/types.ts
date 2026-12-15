@@ -250,6 +250,8 @@ export interface JikeAccount {
   screen_name: string;
   alias: string;
   avatar_url: string;
+  /** 凭证来源："web"（App 内扫码登录）或 "jike-cli" */
+  source?: string;
 }
 
 export interface JikeRepostTarget {

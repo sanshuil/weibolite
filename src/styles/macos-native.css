@@ -1235,6 +1235,22 @@ body,
   line-height: 1.45;
 }
 
+.mac-setting-account {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.mac-setting-avatar {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  object-fit: cover;
+  flex-shrink: 0;
+  background: var(--bg-inset);
+}
+
 .mac-setting-control-inline {
   display: inline-flex;
   align-items: center;
@@ -2992,4 +3008,25 @@ body,
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* ── 会话消息区：连续发言合并、气泡宽度上限、自适应输入框 ── */
+.msg-bubble-wrapper {
+  max-width: min(72%, 640px);
+}
+
+.msg-bubble-wrapper.grouped {
+  margin-top: -10px;
+}
+
+.msg-avatar-spacer {
+  width: 30px;
+  flex-shrink: 0;
+}
+
+.chat-input-area textarea {
+  display: block;
+  min-height: 38px;
+  max-height: 180px;
+  overflow-y: auto;
 }

@@ -20,6 +20,9 @@ pub struct JikeAccount {
     pub refresh_token: String,
     pub device_id: String,
     pub idfv: String,
+    /// 凭据来源：`web`（App 内浏览器扫码登录，存于 App 数据目录）/ `jike-cli`（复用 ~/.config/jike-cli）
+    #[serde(default)]
+    pub source: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -149,6 +152,20 @@ pub fn get_jike_manager() -> Arc<JikeManager> {
         .clone()
 }
 
+/// App 自有的即刻凭据文件（浏览器登录写入），启动时由 `init_app_account_path` 设置。
+static APP_ACCOUNT_PATH: OnceLock<PathBuf> = OnceLock::new();
+
+pub fn init_app_account_path(data_dir: &std::path::Path) {
+    let _ = APP_ACCOUNT_PATH.set(data_dir.join("jike_account.json"));
+}
+
+fn app_account_path() -> Option<&'static PathBuf> {
+    APP_ACCOUNT_PATH.get()
+}
+
+const DEFAULT_DEVICE_ID: &str = "4653BFCE-9D54-471C-809C-422AC240DA7B";
+const DEFAULT_IDFV: &str = "5C5FC6BB-F6E6-4689-BB5A-E88763186C55";
+
 fn config_path() -> Option<PathBuf> {
     std::env::var("HOME")
         .ok()
@@ -157,11 +174,23 @@ fn config_path() -> Option<PathBuf> {
 }
 
 impl JikeManager {
-    /// 从 ~/.config/jike-cli/config.json 加载账号
+    /// 加载账号：优先 App 内浏览器登录保存的凭据，其次 ~/.config/jike-cli/config.json
     pub async fn load_account(&self) -> Option<JikeAccount> {
         let mut guard = self.account.lock().await;
         if let Some(ref acc) = *guard {
             return Some(acc.clone());
+        }
+
+        if let Some(p) = app_account_path() {
+            if let Ok(content) = tokio::fs::read_to_string(p).await {
+                if let Ok(mut acc) = serde_json::from_str::<JikeAccount>(&content) {
+                    if !acc.access_token.is_empty() {
+                        acc.source = "web".into();
+                        *guard = Some(acc.clone());
+                        return Some(acc);
+                    }
+                }
+            }
         }
 
         let p = config_path()?;
@@ -195,8 +224,8 @@ impl JikeManager {
         let alias = target.get("alias").and_then(|s| s.as_str()).unwrap_or("默认").to_string();
         let access_token = target.get("accessToken").and_then(|s| s.as_str()).unwrap_or("").to_string();
         let refresh_token = target.get("refreshToken").and_then(|s| s.as_str()).unwrap_or("").to_string();
-        let device_id = target.get("deviceId").and_then(|s| s.as_str()).unwrap_or("4653BFCE-9D54-471C-809C-422AC240DA7B").to_string();
-        let idfv = target.get("idfv").and_then(|s| s.as_str()).unwrap_or("5C5FC6BB-F6E6-4689-BB5A-E88763186C55").to_string();
+        let device_id = target.get("deviceId").and_then(|s| s.as_str()).unwrap_or(DEFAULT_DEVICE_ID).to_string();
+        let idfv = target.get("idfv").and_then(|s| s.as_str()).unwrap_or(DEFAULT_IDFV).to_string();
 
         let avatar_url = target
             .pointer("/avatarImage/thumbnailUrl")
@@ -219,14 +248,128 @@ impl JikeManager {
             refresh_token,
             device_id,
             idfv,
+            source: "jike-cli".into(),
         };
 
         *guard = Some(acc.clone());
         Some(acc)
     }
 
+    /// 浏览器扫码登录后用网页版 localStorage 里的 token 建立账号：
+    /// 先拉 /1.0/users/profile 校验并补全昵称头像（401 时用 refresh token 续期一次），再落盘。
+    pub async fn login_with_tokens(
+        &self,
+        access_token: String,
+        refresh_token: String,
+        device_id: Option<String>,
+    ) -> Result<JikeAccount, String> {
+        if access_token.trim().is_empty() || refresh_token.trim().is_empty() {
+            return Err("未取到即刻登录凭据".into());
+        }
+        let mut acc = JikeAccount {
+            user_id: String::new(),
+            username: String::new(),
+            screen_name: "即刻用户".into(),
+            alias: "网页登录".into(),
+            avatar_url: String::new(),
+            access_token,
+            refresh_token,
+            device_id: device_id
+                .filter(|d| !d.trim().is_empty())
+                .unwrap_or_else(|| DEFAULT_DEVICE_ID.into()),
+            idfv: DEFAULT_IDFV.into(),
+            source: "web".into(),
+        };
+        let profile = match self.fetch_profile(&acc).await {
+            Ok(v) => v,
+            Err(401) => {
+                self.refresh_tokens(&mut acc).await?;
+                self.fetch_profile(&acc)
+                    .await
+                    .map_err(|code| format!("即刻凭据校验失败（HTTP {code}）"))?
+            }
+            Err(code) => return Err(format!("即刻凭据校验失败（HTTP {code}）")),
+        };
+        let user = profile.get("user").unwrap_or(&profile);
+        let s = |k: &str| user.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+        acc.user_id = s("id");
+        acc.username = s("username");
+        if !s("screenName").is_empty() {
+            acc.screen_name = s("screenName");
+        }
+        acc.avatar_url = user
+            .pointer("/avatarImage/thumbnailUrl")
+            .or_else(|| user.pointer("/avatarImage/picUrl"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        self.save_app_account(&acc).await?;
+        *self.account.lock().await = Some(acc.clone());
+        Ok(acc)
+    }
+
+    /// 退出浏览器登录：删除 App 内保存的凭据（jike-cli 的配置不动）。
+    pub async fn logout(&self) -> Result<(), String> {
+        if let Some(p) = app_account_path() {
+            if p.exists() {
+                tokio::fs::remove_file(p)
+                    .await
+                    .map_err(|e| format!("删除即刻凭据失败：{e}"))?;
+            }
+        }
+        *self.account.lock().await = None;
+        Ok(())
+    }
+
+    async fn fetch_profile(&self, acc: &JikeAccount) -> Result<Value, u16> {
+        let res = self
+            .client
+            .get(format!("{DEFAULT_ENDPOINT}/1.0/users/profile"))
+            .header("x-jike-access-token", &acc.access_token)
+            .header("x-jike-device-id", &acc.device_id)
+            .header("bundleid", DEFAULT_BUNDLE_ID)
+            .header("App-Version", DEFAULT_APP_VERSION)
+            .send()
+            .await
+            .map_err(|_| 0u16)?;
+        let status = res.status().as_u16();
+        if !res.status().is_success() {
+            return Err(status);
+        }
+        res.json::<Value>().await.map_err(|_| status)
+    }
+
+    /// 原子写入（临时文件 + rename），文件自创建起即为 0600。
+    async fn save_app_account(&self, acc: &JikeAccount) -> Result<(), String> {
+        let p = app_account_path().ok_or("App 数据目录未初始化")?;
+        let bytes = serde_json::to_vec_pretty(acc).map_err(|e| e.to_string())?;
+        let write = || -> std::io::Result<()> {
+            use std::io::Write;
+            if let Some(dir) = p.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            let tmp = p.with_extension("json.tmp");
+            let mut opts = std::fs::OpenOptions::new();
+            opts.write(true).create(true).truncate(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            let mut f = opts.open(&tmp)?;
+            f.write_all(&bytes)?;
+            f.sync_all()?;
+            std::fs::rename(&tmp, p)
+        };
+        write().map_err(|e| format!("保存即刻凭据失败：{e}"))
+    }
+
     /// 保存更新后的 Token 回配置文件
     pub async fn save_tokens(&self, acc: &JikeAccount) {
+        if acc.source == "web" {
+            let _ = self.save_app_account(acc).await;
+            return;
+        }
         let p = match config_path() {
             Some(p) => p,
             None => return,
@@ -258,11 +401,15 @@ impl JikeManager {
             .post(format!("{DEFAULT_ENDPOINT}/app_auth_tokens.refresh"))
             .header("Content-Type", "application/json")
             .header("x-jike-refresh-token", &acc.refresh_token)
+            .header("x-jike-device-id", &acc.device_id)
             .header("bundleid", DEFAULT_BUNDLE_ID)
             .header("App-Version", DEFAULT_APP_VERSION)
             .send()
             .await
             .map_err(|e| format!("刷新 Token 网络失败: {e}"))?;
+        if !res.status().is_success() {
+            return Err(format!("刷新 Token 失败（HTTP {}），请重新登录即刻", res.status().as_u16()));
+        }
 
         let val: Value = res
             .json()
@@ -285,7 +432,7 @@ impl JikeManager {
         let mut acc = self
             .load_account()
             .await
-            .ok_or_else(|| "未检测到即刻已登录账号，请确保 ~/.config/jike-cli/config.json 存在".to_string())?;
+            .ok_or_else(|| "未登录即刻：请在「设置 → 即刻账号」中用浏览器扫码登录".to_string())?;
 
         let url = format!("{DEFAULT_ENDPOINT}{path}");
 

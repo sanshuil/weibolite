@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { IconCompose, IconRefresh, IconTag } from "../components/Icons";
 import JikePostCard from "../components/JikePostCard";
 import type { LightboxState } from "../components/Lightbox";
@@ -31,6 +32,8 @@ export default function JikeView({
 }: Props) {
   const [account, setAccount] = useState<JikeAccount | null>(null);
   const [loadingAccount, setLoadingAccount] = useState(true);
+  const [jikeLoggingIn, setJikeLoggingIn] = useState(false);
+  const jikeLoginPending = useRef(false);
 
   const [subTab, setSubTab] = useState<"feed" | "recommend" | "notifications">("feed");
 
@@ -70,8 +73,46 @@ export default function JikeView({
 
   useEffect(() => {
     loadAccount();
+    // 设置页也能发起登录/退出：这里只负责刷新，提示只给发起方弹一次
+    const un = listen<{ ok: boolean; screen_name?: string; error?: string }>(
+      "jike-login-done",
+      (e) => {
+        const mine = jikeLoginPending.current;
+        jikeLoginPending.current = false;
+        setJikeLoggingIn(false);
+        if (mine) {
+          onToast(
+            e.payload.ok
+              ? `即刻登录成功：${e.payload.screen_name || ""}`
+              : `即刻登录失败：${e.payload.error}`
+          );
+        }
+        if (e.payload.ok) loadAccount();
+      }
+    );
+    const unChanged = listen("jike-account-changed", () => {
+      setPosts([]);
+      loadAccount();
+    });
+    return () => {
+      un.then((f) => f());
+      unChanged.then((f) => f());
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  async function handleJikeLogin() {
+    setJikeLoggingIn(true);
+    jikeLoginPending.current = true;
+    try {
+      await api.openJikeLoginWindow();
+      onToast("已打开即刻登录窗口，请用即刻 App 扫码～");
+    } catch (e) {
+      jikeLoginPending.current = false;
+      setJikeLoggingIn(false);
+      onToast(String(e));
+    }
+  }
 
   // 响应全局 ⌘R / 发即刻后的刷新
   useEffect(() => {
@@ -324,13 +365,23 @@ export default function JikeView({
           {!loadingAccount && !account && (
             <div className="jike-empty-card card">
               <div className="jike-logo-badge">即刻 Jike</div>
-              <h3>未检测到本地已登录的即刻账号</h3>
+              <h3>登录即刻</h3>
               <p className="jike-empty-tip">
-                请确认在 <code>~/.config/jike-cli/config.json</code> 中已登录并保存即刻凭据，或使用 DSH 即刻插件完成登录。
+                {jikeLoggingIn
+                  ? "登录窗口已打开，请用即刻 App 扫描二维码，完成后这里会自动刷新。"
+                  : "打开即刻 App 扫一扫即可登录，凭据只保存在这台 Mac 上。"}
               </p>
-              <button className="primary" onClick={loadAccount}>
-                重新检测
-              </button>
+              <div className="jike-empty-actions">
+                <button className="primary" disabled={jikeLoggingIn} onClick={handleJikeLogin}>
+                  {jikeLoggingIn ? "等待扫码…" : "扫码登录"}
+                </button>
+                {jikeLoggingIn ? (
+                  <button onClick={handleJikeLogin}>显示登录窗口</button>
+                ) : (
+                  <button onClick={loadAccount}>重新检测</button>
+                )}
+              </div>
+              <p className="jike-empty-foot">已用 jike-cli 登录过的账号会被自动识别</p>
             </div>
           )}
 

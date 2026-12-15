@@ -2279,6 +2279,29 @@ blockquote b {
   line-height: 1.65;
 }
 
+.jike-empty-card h3 {
+  margin: 0;
+  font-size: 17px;
+}
+
+.jike-empty-card .jike-empty-tip {
+  max-width: 340px;
+  margin: 10px auto 20px;
+}
+
+.jike-empty-actions {
+  display: flex;
+  justify-content: center;
+  gap: 10px;
+}
+
+.jike-empty-foot {
+  margin: 16px 0 0;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  opacity: 0.8;
+}
+
 .jike-header {
   padding: 16px;
 }

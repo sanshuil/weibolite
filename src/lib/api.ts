@@ -145,6 +145,10 @@ export const api = {
   agentStatus: () => invoke<AgentStatus>("agent_status"),
   // 即刻集成端点
   jikeGetAccount: () => invoke<JikeAccount | null>("jike_get_account"),
+  /** 打开即刻网页版扫码登录窗口，结果通过 `jike-login-done` 事件回传 */
+  openJikeLoginWindow: () => invoke<void>("open_jike_login_window"),
+  /** 退出 App 内的即刻登录（不影响 jike-cli 配置） */
+  jikeLogout: () => invoke<void>("jike_logout"),
   jikeGetFollowingFeed: (loadMoreKey?: string | null) =>
     invoke<JikeFeedPage>("jike_get_following_feed", { loadMoreKey: loadMoreKey || null }),
   jikeGetRecommendFeed: (loadMoreKey?: string | null) =>
