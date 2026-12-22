@@ -200,6 +200,9 @@ export const api = {
       tab: tab || null,
       loadMoreKey: loadMoreKey || null,
     }),
+  /** 获取单条即刻动态详情（站内「查看原动态」浮层用，已删除时回退本地快照） */
+  jikeGetPostDetail: (id: string, postType?: string | null) =>
+    invoke<JikePostItem>("jike_get_post_detail", { id, postType: postType || null }),
   /** 拉取当前账号线上已加入/收藏的圈子列表 */
   jikeListSubscribedTopics: (loadMoreKey?: string | null) =>
     invoke<JikeTopicSearchPage>("jike_list_subscribed_topics", {
@@ -261,6 +264,18 @@ export function jikeThumb(u?: string | null, maxSize = 480): string {
     }
     return `/thumbnail/${maxSize}x${maxSize}`;
   });
+}
+
+/**
+ * 即刻原图地址：middlePicUrl 本质是 picUrl + imageMogr2 缩放参数，
+ * 去掉查询串即可拿到未压缩原图（带签名 token 的保持原样）。
+ */
+export function jikeOriginalPic(u?: string | null): string {
+  if (!u) return "";
+  if (!u.includes("ruguoapp.com") || !u.includes("imageMogr2")) return u;
+  if (/[?&]token=/i.test(u)) return u;
+  const q = u.indexOf("?");
+  return q >= 0 ? u.slice(0, q) : u;
 }
 
 /** 把各种时间表示统一解析成毫秒时间戳（解析失败返回 0）

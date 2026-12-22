@@ -1444,3 +1444,55 @@ pub async fn jike_topic_feed(
         load_more_key: next_key,
     })
 }
+
+/// 获取单条即刻动态详情（站内「查看原动态」浮层用；失败时回退本地归档快照）
+pub async fn get_post_detail(id: &str, post_type: Option<&str>) -> Result<JikePostItem, String> {
+    let mgr = get_jike_manager();
+    let prefer_repost = matches!(post_type, Some("REPOST"));
+    // 帖子类型未知时先按原帖查，404 再按转发查
+    let paths = if prefer_repost {
+        vec![
+            format!("/1.0/reposts/get?id={}", encode_query_component(id)),
+            format!("/1.0/originalPosts/get?id={}", encode_query_component(id)),
+        ]
+    } else {
+        vec![
+            format!("/1.0/originalPosts/get?id={}", encode_query_component(id)),
+            format!("/1.0/reposts/get?id={}", encode_query_component(id)),
+        ]
+    };
+
+    let mut last_err = String::new();
+    for path in paths {
+        match mgr.request_get_json(&path).await {
+            Ok(v) => {
+                let Some(data) = v.get("data") else {
+                    last_err = "动态不存在或已删除".into();
+                    continue;
+                };
+                let mut item = map_jike_post(data);
+                // 补充视频播放直链
+                if item.video_cover.is_some() && item.video_url.is_none() {
+                    if let Some(v_url) = mgr.get_video_url(&item.id, &item.post_type).await {
+                        item.video_url = Some(v_url);
+                    }
+                }
+                if let Some(ref mut t) = item.target {
+                    if t.video_cover.is_some() && t.video_url.is_none() {
+                        if let Some(v_url) = mgr.get_video_url(&t.id, "ORIGINAL_POST").await {
+                            t.video_url = Some(v_url);
+                        }
+                    }
+                }
+                return Ok(item);
+            }
+            Err(e) => last_err = e,
+        }
+    }
+
+    Err(if last_err.is_empty() {
+        "动态不存在或已删除".to_string()
+    } else {
+        last_err
+    })
+}

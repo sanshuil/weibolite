@@ -371,10 +371,23 @@ export default function WeiboCard({
     },
   };
 
+  /** 灯箱「查看原动态」动作：优先站内详情浮层（onUrl 路由），否则浏览器打开 */
+  function detailAction(targetId?: string | null) {
+    return {
+      label: "查看原动态",
+      onClick: () => {
+        const url = `https://weibo.com/detail/${targetId || w.id}`;
+        if (onUrl) onUrl(url);
+        else api.openExternal(url).catch((e) => onToast(`打开失败：${e}`));
+      },
+    };
+  }
+
   function handlePicContextMenu(
     e: React.MouseEvent,
     pics: string[],
-    idx: number
+    idx: number,
+    detailId?: string | null
   ) {
     const thumb = pics[idx];
     if (!thumb) return;
@@ -392,7 +405,7 @@ export default function WeiboCard({
         icon: <IconImage size={13} />,
         disabled: !onOpenLightbox,
         onSelect: () => {
-          onOpenLightbox?.(buildGallery(pics, idx, true));
+          onOpenLightbox?.(buildGallery(pics, idx, true, detailAction(detailId)));
         },
       },
       { type: "separator" },
@@ -477,7 +490,7 @@ export default function WeiboCard({
       items.push({
         label: `预览配图 (${w.pics.length})`,
         icon: <IconImage size={13} />,
-        onSelect: () => onOpenLightbox(buildGallery(w.pics, 0, true)),
+        onSelect: () => onOpenLightbox(buildGallery(w.pics, 0, true, detailAction(w.id))),
       });
     }
 
@@ -645,10 +658,12 @@ export default function WeiboCard({
             <PicGrid
               pics={w.retweeted_pics}
               onPreview={(idx) =>
-                onOpenLightbox?.(buildGallery(w.retweeted_pics!, idx, true))
+                onOpenLightbox?.(
+                  buildGallery(w.retweeted_pics!, idx, true, detailAction(w.retweeted_id))
+                )
               }
               onContextMenuPic={(e, idx) =>
-                handlePicContextMenu(e, w.retweeted_pics!, idx)
+                handlePicContextMenu(e, w.retweeted_pics!, idx, w.retweeted_id)
               }
             />
           )}
@@ -660,8 +675,10 @@ export default function WeiboCard({
       {w.pics.length > 0 && (
         <PicGrid
           pics={w.pics}
-          onPreview={(idx) => onOpenLightbox?.(buildGallery(w.pics, idx, true))}
-          onContextMenuPic={(e, idx) => handlePicContextMenu(e, w.pics, idx)}
+          onPreview={(idx) =>
+            onOpenLightbox?.(buildGallery(w.pics, idx, true, detailAction(w.id)))
+          }
+          onContextMenuPic={(e, idx) => handlePicContextMenu(e, w.pics, idx, w.id)}
         />
       )}
       {w.video_url && (

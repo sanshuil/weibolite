@@ -1,6 +1,6 @@
 // 即刻圈子（话题）视图：搜索圈子 + 圈内动态流（精选 / 广场，列表 / 照片流）
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, jikeThumb } from "../lib/api";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { api, jikeOriginalPic, jikeThumb } from "../lib/api";
 import { copyImageToClipboard, copyPlainText, showContextMenu } from "../lib/contextMenuBus";
 import type { JikePostItem, JikeTopic } from "../lib/types";
 import {
@@ -48,6 +48,8 @@ function shortExcerpt(text?: string | null, maxLen = 54): string {
 interface TopicPhotoItem {
   url: string;
   postId: string;
+  /** 所属原动态的网页链接（用于「查看原动态」） */
+  postUrl: string;
   author: string;
   excerpt: string;
   picIndex: number;
@@ -81,6 +83,7 @@ export function TopicFeedView({
 }) {
   const [tab, setTab] = useState<"selected" | "square">("selected");
   const [viewMode, setViewMode] = useState<"list" | "photos">("list");
+  const [focusedPostId, setFocusedPostId] = useState<string | null>(null);
   const [topicInfo, setTopicInfo] = useState<JikeTopic | null>(
     initialTopic && initialTopic.id === topicId ? initialTopic : null
   );
@@ -213,6 +216,28 @@ export function TopicFeedView({
   const loadMoreRef = useRef(loadMore);
   loadMoreRef.current = loadMore;
 
+  /** 从照片流灯箱跳转到原动态：在本圈列表里则切回列表并滚动高亮，否则打开原动态网页 */
+  const jumpToOriginalPost = useCallback(
+    (ph: TopicPhotoItem) => {
+      const inList = items.some((p) => p.id === ph.postId);
+      if (inList) {
+        setViewMode("list");
+        setFocusedPostId(ph.postId);
+        window.setTimeout(() => {
+          const el = document.getElementById(`topic-post-${ph.postId}`);
+          if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
+        }, 60);
+        return;
+      }
+      if (onOpenUrl) {
+        onOpenUrl(ph.postUrl);
+      } else {
+        api.openExternal(ph.postUrl).catch((e) => onToast(`打开失败：${e}`));
+      }
+    },
+    [items, onOpenUrl, onToast]
+  );
+
   // 展平圈内所有动态的每一张图（含转发目标的配图），按原序去重
   const photos = useMemo<TopicPhotoItem[]>(() => {
     const out: TopicPhotoItem[] = [];
@@ -227,6 +252,7 @@ export function TopicFeedView({
           out.push({
             url,
             postId: p.id,
+            postUrl: p.post_url || `https://web.okjike.com/originalPost/${p.id}`,
             author: p.user_name,
             excerpt,
             picIndex: idx + 1,
@@ -240,9 +266,11 @@ export function TopicFeedView({
         p.target.pictures.forEach((url, idx) => {
           if (!url || seen.has(url)) return;
           seen.add(url);
+          const targetId = p.target!.id || p.id;
           out.push({
             url,
-            postId: p.target!.id || p.id,
+            postId: targetId,
+            postUrl: `https://web.okjike.com/originalPost/${targetId}`,
             author: p.target!.user_name,
             excerpt,
             picIndex: idx + 1,
@@ -269,19 +297,27 @@ export function TopicFeedView({
     }
   }, [viewMode, loading, loadingMore, nextKey, photos.length, loadMore]);
 
-  // 照片流灯箱画廊数据（带上与网格一致的缩略图，点开灯箱 0ms 秒显再无缝切原图）
+  // 照片流灯箱画廊数据：网格用 480 缩略图秒显，点开自动加载未压缩原图（失败退回 1500 中图）
   const photoLightboxItems = useMemo<LightboxItem[]>(
     () =>
       photos.map((ph) => {
         const thumb = jikeThumb(ph.url, 480);
+        const original = jikeOriginalPic(ph.url);
         return {
-          src: ph.url,
+          src: original,
           thumb: thumb !== ph.url ? thumb : undefined,
-          rawUrl: ph.url,
+          rawUrl: original,
+          fallback: original !== ph.url ? ph.url : undefined,
           caption: `${ph.author}${ph.excerpt ? ` · ${ph.excerpt}` : ""}`,
+          action: {
+            label: "查看原动态",
+            onClick: () => {
+              void jumpToOriginalPost(ph);
+            },
+          },
         };
       }),
-    [photos]
+    [photos, jumpToOriginalPost]
   );
 
   // 照片流续页拉来新图时，无缝追加进当前正打开的灯箱（不重置索引与缩放）
@@ -324,6 +360,11 @@ export function TopicFeedView({
           onSelect: () => openPhotoAt(idx),
         },
         {
+          label: "查看原动态",
+          icon: <IconExternal size={13} />,
+          onSelect: () => jumpToOriginalPost(ph),
+        },
+        {
           label: "复制图片",
           icon: <IconImage size={13} />,
           onSelect: () => {
@@ -348,7 +389,7 @@ export function TopicFeedView({
         },
       ]);
     },
-    [onOpenLightbox, openPhotoAt, onToast]
+    [onOpenLightbox, openPhotoAt, jumpToOriginalPost, onToast]
   );
 
   // 滚动到底自动翻页
@@ -580,15 +621,20 @@ export function TopicFeedView({
       {!loading && viewMode === "list" && (
         <div className="topic-list-stack">
           {items.map((p) => (
-            <Fragment key={p.id}>
+            <div
+              key={p.id}
+              id={`topic-post-${p.id}`}
+              className={focusedPostId === p.id ? "jike-focused-target" : ""}
+            >
               <JikePostCard
                 p={p}
                 onToast={onToast}
                 onOpenUrl={onOpenUrl}
                 onOpenLightbox={onOpenLightbox}
                 onOpenTopic={onOpenTopic}
+                initialExpandComments={focusedPostId === p.id}
               />
-            </Fragment>
+            </div>
           ))}
         </div>
       )}

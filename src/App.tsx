@@ -27,6 +27,7 @@ import {
 import Lightbox, { type LightboxState } from "./components/Lightbox";
 import Chats from "./views/Chats";
 import DetailView from "./views/DetailView";
+import JikeDetailView from "./views/JikeDetailView";
 import JikeView from "./views/JikeView";
 import ProfileView from "./views/ProfileView";
 import Search from "./views/Search";
@@ -77,6 +78,11 @@ export default function App() {
 
   // 单条微博正文详情浮层
   const [detailId, setDetailId] = useState<string | null>(null);
+
+  // 单条即刻动态站内详情浮层
+  const [jikeDetail, setJikeDetail] = useState<{ id: string; postType?: string | null } | null>(
+    null
+  );
 
   // 话题搜索种子（点 #话题# 跳到搜索页自动搜）
   const [searchSeed, setSearchSeed] = useState("");
@@ -352,10 +358,18 @@ export default function App() {
     [switchTab]
   );
 
-  /** 点击链接时的全局智能分发（短链解析 / 站内微博详情 / 用户主页 / 话题 / 外链） */
+  /** 点击链接时的全局智能分发（短链解析 / 站内微博详情 / 站内即刻详情 / 用户主页 / 话题 / 外链） */
   const handleOpenUrl = useCallback(
     async (rawUrl: string) => {
       if (!rawUrl) return;
+      // 即刻原动态链接直接在 app 内打开详情浮层
+      const jikeMatch = rawUrl.match(
+        /^https?:\/\/(?:web|m)\.okjike\.com\/(?:originalPost|reposts?)\/([A-Za-z0-9]+)/i
+      );
+      if (jikeMatch) {
+        setJikeDetail({ id: jikeMatch[1], postType: null });
+        return;
+      }
       try {
         const res = await api.resolveLink(rawUrl);
         if (res.type === "WeiboStatus") {
@@ -712,6 +726,25 @@ export default function App() {
           onOpenTopic={openTopic}
           onOpenUrl={handleOpenUrl}
           onOpenLightbox={setLightbox}
+        />
+      )}
+
+      {/* 即刻单条动态站内详情浮层 */}
+      {jikeDetail && (
+        <JikeDetailView
+          id={jikeDetail.id}
+          postType={jikeDetail.postType}
+          onClose={() => setJikeDetail(null)}
+          onToast={toast}
+          onOpenUrl={handleOpenUrl}
+          onOpenLightbox={setLightbox}
+          onOpenTopic={(tid, tname) => {
+            setJikeDetail(null);
+            switchTab("jike");
+            window.dispatchEvent(
+              new CustomEvent("jike-open-topic", { detail: { topicId: tid, topicName: tname } })
+            );
+          }}
         />
       )}
 

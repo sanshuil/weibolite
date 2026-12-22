@@ -4819,7 +4819,7 @@ dependencies = [
 
 [[package]]
 name = "weibo-mac"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "axum",
  "dirs 5.0.1",

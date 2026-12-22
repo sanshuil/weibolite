@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { api, imgProxy, jikeThumb } from "../lib/api";
+import { api, imgProxy, jikeOriginalPic, jikeThumb } from "../lib/api";
 import { copyImageToClipboard, copyPlainText, showContextMenu } from "../lib/contextMenuBus";
 import { IconCopy, IconExternal, IconImage } from "./Icons";
 
@@ -20,6 +20,8 @@ export interface LightboxItem {
   caption?: string;
   /** 可选快捷动作按钮（如群聊「定位原消息」；点击时自动关闭灯箱并执行） */
   action?: LightboxItemAction;
+  /** 原图加载失败时的次选高清（如即刻退回 1500x2000 中图） */
+  fallback?: string;
 }
 
 export interface LightboxState {
@@ -58,21 +60,21 @@ interface Box {
   height: number;
 }
 
-/** 将新浪列表缩略图 URL 升级为原图/大图 */
+/** 将新浪列表缩略图 URL 升级为原图/大图（覆盖 orj360 / wap360 / bmiddle / middle / thumbnail） */
 export function toLargePic(url: string): string {
   if (!url) return "";
-  return url
-    .replace(/\/orj360\//, "/large/")
-    .replace(/\/bmiddle\//, "/large/")
-    .replace(/\/thumbnail\//, "/large/")
-    .replace(/\/middle\//, "/large/");
+  return url.replace(
+    /\/(orj360|wap360|thumbnail|bmiddle|middle|square)\//,
+    "/large/"
+  );
 }
 
-/** 快捷构造一组图片画廊数据（微博升级 /large/，即刻附带已缓存缩略图以 0ms 秒显） */
+/** 快捷构造一组图片画廊数据（微博升级 /large/，即刻升级原图 + 已缓存缩略图 0ms 秒显） */
 export function buildGallery(
   urls: string[],
   startIndex = 0,
-  upgradeWeiboLarge = true
+  upgradeWeiboLarge = true,
+  action?: LightboxItemAction
 ): LightboxState {
   const valid = urls.filter(Boolean);
   const jikeThumbSize = valid.length === 1 ? 720 : 480;
@@ -83,13 +85,17 @@ export function buildGallery(
         src: large,
         thumb: large !== u ? u : undefined,
         rawUrl: large,
+        action,
       };
     }
     const thumb = jikeThumb(u, jikeThumbSize);
+    const original = jikeOriginalPic(u);
     return {
-      src: u,
+      src: original,
       thumb: thumb !== u ? thumb : undefined,
-      rawUrl: u,
+      rawUrl: original,
+      fallback: original !== u ? u : undefined,
+      action,
     };
   });
   const safeIndex = Math.max(0, Math.min(startIndex, Math.max(0, items.length - 1)));
@@ -574,13 +580,18 @@ export default function Lightbox({ state, onClose, onToast }: Props) {
       setHdLoaded(true);
       return;
     }
+    if (!fallbackSrc && current?.fallback && current.fallback !== effectiveHd) {
+      // 优先退回条目自带的次选高清（如即刻原图失败 → 1500x2000 中图）
+      setFallbackSrc(current.fallback);
+      return;
+    }
     if (!fallbackSrc && effectiveHd.includes("/large/")) {
       // 大图被图床拒了，退回中图再试一次
       setFallbackSrc(effectiveHd.replace("/large/", "/bmiddle/"));
-    } else {
-      setHdFailed(true);
-      setHdLoaded(true);
+      return;
     }
+    setHdFailed(true);
+    setHdLoaded(true);
   }
 
   return createPortal(

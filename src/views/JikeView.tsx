@@ -246,9 +246,17 @@ export default function JikeView({
       setSelectedTopicId(null);
       loadAccount();
     });
+    // 其他视图（如即刻详情浮层）请求打开某个圈子浮层
+    function onOpenTopic(e: Event) {
+      const detail = (e as CustomEvent<{ topicId: string; topicName: string }>).detail;
+      if (!detail?.topicId) return;
+      setTopicOverlay({ mode: "feed", topicId: detail.topicId, topicName: detail.topicName });
+    }
+    window.addEventListener("jike-open-topic", onOpenTopic);
     return () => {
       un.then((f) => f());
       unChanged.then((f) => f());
+      window.removeEventListener("jike-open-topic", onOpenTopic);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);

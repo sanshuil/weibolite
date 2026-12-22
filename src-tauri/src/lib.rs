@@ -1052,6 +1052,29 @@ async fn jike_topic_feed(
 }
 
 #[tauri::command]
+async fn jike_get_post_detail(
+    state: tauri::State<'_, Arc<AppState>>,
+    id: String,
+    post_type: Option<String>,
+) -> Result<jike::JikePostItem, String> {
+    match jike::get_post_detail(&id, post_type.as_deref()).await {
+        Ok(item) => {
+            let mut one = vec![item];
+            state.archive.record_jike_items(&mut one);
+            Ok(one.remove(0))
+        }
+        Err(err) => {
+            // 原动态已删除时回退本地归档快照（防秒删留底）
+            if let Some(snap) = state.archive.get_jike_snapshot(&id) {
+                Ok(snap)
+            } else {
+                Err(err)
+            }
+        }
+    }
+}
+
+#[tauri::command]
 async fn jike_list_subscribed_topics(
     load_more_key: Option<String>,
 ) -> Result<jike::JikeTopicSearchPage, String> {
@@ -1843,6 +1866,7 @@ pub fn run() {
             jike_get_video_url,
             jike_topic_search,
             jike_topic_feed,
+            jike_get_post_detail,
             jike_list_subscribed_topics,
             jike_list_shortcut_topics,
             jike_get_topic_detail,

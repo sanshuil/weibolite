@@ -141,6 +141,26 @@ export default function JikePostCard({
   const [replyTarget, setReplyTarget] = useState<{ id: string; name: string } | null>(null);
   const [submittingComment, setSubmittingComment] = useState(false);
 
+  // 详情浮层默认展开评论时，自动拉取评论列表（否则只会显示「暂无评论」）
+  useEffect(() => {
+    if (initialExpandComments && comments.length === 0 && !loadingComments) {
+      void loadComments();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialExpandComments, p.id]);
+
+  // 切换到别的动态时复位评论、点赞与输入状态，避免组件复用残留旧数据
+  useEffect(() => {
+    setLiked(false);
+    setLikeCount(p.like_count);
+    setShowComments(initialExpandComments);
+    setComments([]);
+    setCommentsNextKey(null);
+    setCommentDraft("");
+    setReplyTarget(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [p.id]);
+
   // 切换动态点赞 / 取消点赞
   async function toggleLike() {
     try {
@@ -252,10 +272,23 @@ export default function JikePostCard({
     }
   }
 
+  /** 灯箱「查看原动态」动作：打开对应原动态网页 */
+  function postAction(postUrl?: string | null) {
+    return {
+      label: "查看原动态",
+      onClick: () => {
+        if (!postUrl) return;
+        if (onOpenUrl) onOpenUrl(postUrl);
+        else api.openExternal(postUrl).catch((e) => onToast(`打开失败：${e}`));
+      },
+    };
+  }
+
   function handlePicContextMenu(
     e: React.MouseEvent,
     pics: string[],
-    idx: number
+    idx: number,
+    postUrl?: string | null
   ) {
     const url = pics[idx];
     if (!url) return;
@@ -273,7 +306,7 @@ export default function JikePostCard({
         disabled: !onOpenLightbox && !onPreviewImage,
         onSelect: () => {
           if (onOpenLightbox) {
-            onOpenLightbox(buildGallery(pics.slice(0, 9), idx, false));
+            onOpenLightbox(buildGallery(pics.slice(0, 9), idx, false, postAction(postUrl)));
           } else {
             onPreviewImage?.(url);
           }
@@ -346,7 +379,8 @@ export default function JikePostCard({
       items.push({
         label: `预览配图 (${p.pictures.length})`,
         icon: <IconImage size={13} />,
-        onSelect: () => onOpenLightbox(buildGallery(p.pictures.slice(0, 9), 0, false)),
+        onSelect: () =>
+          onOpenLightbox(buildGallery(p.pictures.slice(0, 9), 0, false, postAction(p.post_url))),
       });
     }
 
@@ -419,12 +453,32 @@ export default function JikePostCard({
                   className="jike-pic-item clickable"
                   onClick={() => {
                     if (onOpenLightbox) {
-                      onOpenLightbox(buildGallery(p.target!.pictures.slice(0, 9), idx, false));
+                      onOpenLightbox(
+                        buildGallery(
+                          p.target!.pictures.slice(0, 9),
+                          idx,
+                          false,
+                          postAction(
+                            p.target!.id
+                              ? `https://web.okjike.com/originalPost/${p.target!.id}`
+                              : p.post_url
+                          )
+                        )
+                      );
                     } else {
                       onPreviewImage?.(pic);
                     }
                   }}
-                  onContextMenu={(e) => handlePicContextMenu(e, p.target!.pictures, idx)}
+                  onContextMenu={(e) =>
+                    handlePicContextMenu(
+                      e,
+                      p.target!.pictures,
+                      idx,
+                      p.target!.id
+                        ? `https://web.okjike.com/originalPost/${p.target!.id}`
+                        : p.post_url
+                    )
+                  }
                 />
               ))}
             </div>
@@ -451,12 +505,14 @@ export default function JikePostCard({
               className="jike-pic-item clickable"
               onClick={() => {
                 if (onOpenLightbox) {
-                  onOpenLightbox(buildGallery(p.pictures.slice(0, 9), idx, false));
+                  onOpenLightbox(
+                    buildGallery(p.pictures.slice(0, 9), idx, false, postAction(p.post_url))
+                  );
                 } else {
                   onPreviewImage?.(pic);
                 }
               }}
-              onContextMenu={(e) => handlePicContextMenu(e, p.pictures, idx)}
+              onContextMenu={(e) => handlePicContextMenu(e, p.pictures, idx, p.post_url)}
             />
           ))}
         </div>
