@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import {
+  IconChevronDown,
   IconCompose,
   IconExternal,
   IconPin,
   IconPlus,
   IconRefresh,
+  IconSearch,
   IconStar,
   IconTag,
 } from "../components/Icons";
@@ -106,6 +108,10 @@ export default function JikeView({
   const [topicsLoaded, setTopicsLoaded] = useState(false);
   const [selectedTopicId, setSelectedTopicId] = useState<string | null>(null);
   const [topicFeedReloadSeq, setTopicFeedReloadSeq] = useState(0);
+  const [topicsExpanded, setTopicsExpanded] = useState(false);
+  const [topicsOverflow, setTopicsOverflow] = useState(false);
+  const [topicFilter, setTopicFilter] = useState("");
+  const topicsStripRef = useRef<HTMLDivElement>(null);
 
   // 通知
   const [notifs, setNotifs] = useState<JikeNotificationItem[]>([]);
@@ -126,6 +132,30 @@ export default function JikeView({
   const scrollToTop = useCallback(() => {
     scrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
   }, []);
+
+  const visibleTopics = useMemo(() => {
+    const q = topicsExpanded ? topicFilter.trim().toLowerCase() : "";
+    if (!q) return subscribedTopics;
+    return subscribedTopics.filter((t) => t.content.toLowerCase().includes(q));
+  }, [subscribedTopics, topicsExpanded, topicFilter]);
+
+  // 检测折叠态（最多 2 行）下圈子药丸是否溢出，决定是否显示「全部」展开按钮
+  useEffect(() => {
+    if (subTab !== "topics" || topicsExpanded) return;
+    const el = topicsStripRef.current;
+    if (!el) return;
+    const measure = () => {
+      setTopicsOverflow(el.scrollHeight > el.clientHeight + 2);
+    };
+    measure();
+    const raf = requestAnimationFrame(measure);
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => {
+      cancelAnimationFrame(raf);
+      ro.disconnect();
+    };
+  }, [subTab, topicsExpanded, subscribedTopics]);
 
   const loadTopics = useCallback(
     async (silent = false) => {
@@ -761,71 +791,134 @@ export default function JikeView({
                 </div>
               ) : (
                 <>
-                  {/* 我的圈子横向药丸栏 */}
-                  <div className="jike-topics-strip" role="tablist" aria-label="我的圈子">
-                    {subscribedTopics.map((t) => {
-                      const active = selectedTopic?.id === t.id;
-                      const pinned = Boolean(t.in_shortcuts || shortcutIds.has(t.id));
-                      return (
-                        <button
-                          key={t.id}
-                          type="button"
-                          role="tab"
-                          aria-selected={active}
-                          className={`jike-topic-pill ${active ? "active" : ""} ${
-                            pinned ? "is-pinned" : ""
-                          }`}
-                          onClick={() => setSelectedTopicId(t.id)}
-                          onContextMenu={(e) => handleTopicPillContextMenu(e, t)}
-                          title={`${t.content}${pinned ? "（置顶常用）" : ""} · 右键可置顶或取消收藏`}
-                        >
-                          {t.thumbnail_url ? (
-                            <img
-                              src={t.thumbnail_url}
-                              alt=""
-                              className="jike-topic-pill-icon"
-                              referrerPolicy="no-referrer"
-                              onError={(e) => {
-                                (e.currentTarget as HTMLImageElement).style.display = "none";
-                              }}
-                            />
-                          ) : (
-                            <span className="jike-topic-pill-fallback">
-                              <IconTag size={11} />
-                            </span>
+                  {/* 我的圈子药丸栏：多行流式换行 + 默认折叠 2 行 + 右侧固定展开与找圈子 */}
+                  <div className={`jike-topics-bar ${topicsExpanded ? "is-expanded" : ""}`}>
+                    <div className="jike-topics-bar-main">
+                      {topicsExpanded && subscribedTopics.length > 10 && (
+                        <div className="jike-topics-filter">
+                          <IconSearch size={12} />
+                          <input
+                            type="text"
+                            value={topicFilter}
+                            onChange={(e) => setTopicFilter(e.target.value)}
+                            placeholder={`筛选已收藏圈子（共 ${subscribedTopics.length}${topicsNextKey ? "+" : ""} 个）…`}
+                          />
+                          {topicFilter && (
+                            <button
+                              type="button"
+                              className="jike-topics-filter-clear"
+                              onClick={() => setTopicFilter("")}
+                              title="清空筛选"
+                            >
+                              ✕
+                            </button>
                           )}
-                          <span className="jike-topic-pill-name">{t.content}</span>
-                          {pinned && (
-                            <IconStar
-                              size={10}
-                              filled
-                              className="topic-pill-star"
-                            />
-                          )}
-                        </button>
-                      );
-                    })}
+                        </div>
+                      )}
+                      <div
+                        ref={topicsStripRef}
+                        className={`jike-topics-strip ${topicsExpanded ? "is-expanded" : ""}`}
+                        role="tablist"
+                        aria-label="我的圈子"
+                      >
+                        {visibleTopics.map((t) => {
+                          const active = selectedTopic?.id === t.id;
+                          const pinned = Boolean(t.in_shortcuts || shortcutIds.has(t.id));
+                          return (
+                            <button
+                              key={t.id}
+                              type="button"
+                              role="tab"
+                              aria-selected={active}
+                              className={`jike-topic-pill ${active ? "active" : ""} ${
+                                pinned ? "is-pinned" : ""
+                              }`}
+                              onClick={() => setSelectedTopicId(t.id)}
+                              onContextMenu={(e) => handleTopicPillContextMenu(e, t)}
+                              title={`${t.content}${pinned ? "（置顶常用）" : ""} · 右键可置顶或取消收藏`}
+                            >
+                              {t.thumbnail_url ? (
+                                <img
+                                  src={t.thumbnail_url}
+                                  alt=""
+                                  className="jike-topic-pill-icon"
+                                  referrerPolicy="no-referrer"
+                                  onError={(e) => {
+                                    (e.currentTarget as HTMLImageElement).style.display = "none";
+                                  }}
+                                />
+                              ) : (
+                                <span className="jike-topic-pill-fallback">
+                                  <IconTag size={11} />
+                                </span>
+                              )}
+                              <span className="jike-topic-pill-name">{t.content}</span>
+                              {pinned && (
+                                <IconStar
+                                  size={10}
+                                  filled
+                                  className="topic-pill-star"
+                                />
+                              )}
+                            </button>
+                          );
+                        })}
 
-                    {topicsNextKey && (
+                        {visibleTopics.length === 0 && topicFilter.trim() && (
+                          <span className="jike-topics-filter-empty">
+                            没有匹配「{topicFilter.trim()}」的圈子
+                          </span>
+                        )}
+
+                        {topicsNextKey && (topicsExpanded || !topicsOverflow) && (
+                          <button
+                            type="button"
+                            className="jike-topic-pill jike-topic-pill-util"
+                            onClick={() => void loadMoreTopics()}
+                            disabled={loadingMoreTopics}
+                          >
+                            {loadingMoreTopics ? "加载中…" : "加载更多"}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="jike-topics-actions">
+                      {(topicsOverflow || topicsExpanded || Boolean(topicsNextKey)) && (
+                        <button
+                          type="button"
+                          className={`jike-topic-pill jike-topic-pill-toggle ${
+                            topicsExpanded ? "active" : ""
+                          }`}
+                          onClick={() => {
+                            setTopicsExpanded((v) => {
+                              if (v) setTopicFilter("");
+                              return !v;
+                            });
+                          }}
+                          title={topicsExpanded ? "收起圈子列表" : "展开查看全部圈子"}
+                        >
+                          <span>
+                            {topicsExpanded
+                              ? "收起"
+                              : `全部 ${subscribedTopics.length}${topicsNextKey ? "+" : ""}`}
+                          </span>
+                          <IconChevronDown
+                            size={12}
+                            className={`jike-topics-chevron ${topicsExpanded ? "rotated" : ""}`}
+                          />
+                        </button>
+                      )}
                       <button
                         type="button"
-                        className="jike-topic-pill jike-topic-pill-util"
-                        onClick={() => void loadMoreTopics()}
-                        disabled={loadingMoreTopics}
+                        className="jike-topic-pill jike-topic-pill-add"
+                        onClick={() => setTopicOverlay({ mode: "search" })}
+                        title="搜索并收藏更多即刻圈子"
                       >
-                        {loadingMoreTopics ? "加载中…" : "加载更多"}
+                        <IconPlus size={12} />
+                        <span>找圈子</span>
                       </button>
-                    )}
-
-                    <button
-                      type="button"
-                      className="jike-topic-pill jike-topic-pill-add"
-                      onClick={() => setTopicOverlay({ mode: "search" })}
-                      title="搜索并收藏更多即刻圈子"
-                    >
-                      <IconPlus size={12} />
-                      <span>找圈子</span>
-                    </button>
+                    </div>
                   </div>
 
                   {/* 原地内嵌圈子动态流（精选/广场 + 列表/照片流） */}

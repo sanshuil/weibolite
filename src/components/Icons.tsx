@@ -426,3 +426,11 @@ export function IconPlus(props: IconProps) {
     </svg>
   );
 }
+
+export function IconChevronDown(props: IconProps) {
+  return (
+    <svg {...base(props.size ?? 13, props)}>
+      <path d="m6 9 6 6 6-6" />
+    </svg>
+  );
+}
