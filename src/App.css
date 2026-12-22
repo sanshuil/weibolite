@@ -664,8 +664,15 @@ blockquote b {
   transition: transform 0.15s ease, opacity 0.15s ease;
 }
 .pic-clickable:hover {
-  opacity: 0.92;
-  transform: scale(1.01);
+  opacity: 0.94;
+  transform: scale(1.02);
+}
+
+/* 图片加载失败时的灰底占位，深色模式沿用同一套背景令牌 */
+.pic-failed {
+  background-color: var(--bg-inset);
+  object-fit: contain;
+  padding: 6px;
 }
 
 /* 单张图：自适应原始比例，最大不超过 360px，不强制裁切 */
@@ -682,6 +689,7 @@ blockquote b {
   border-radius: var(--radius-sm, 6px);
   object-fit: contain;
   display: block;
+  background-color: var(--bg-inset);
 }
 
 /* 2 张图：双列并排 */
@@ -698,6 +706,7 @@ blockquote b {
   height: 130px;
   object-fit: cover;
   border-radius: var(--radius-sm, 6px);
+  background-color: var(--bg-inset);
 }
 
 /* 4 张图：经典 2x2 四宫格 */
@@ -714,6 +723,7 @@ blockquote b {
   height: 120px;
   object-fit: cover;
   border-radius: var(--radius-sm, 6px);
+  background-color: var(--bg-inset);
 }
 
 /* 3 图、5-9 图：3 列标准九宫格 */
@@ -732,6 +742,7 @@ blockquote b {
   height: 110px;
   object-fit: cover;
   border-radius: var(--radius-sm, 6px);
+  background-color: var(--bg-inset);
 }
 
 .weibo-foot {
@@ -1038,6 +1049,7 @@ blockquote b {
 
 /* 微博流视频样式 */
 .weibo-video-box {
+  position: relative;
   margin-top: 10px;
   border-radius: var(--radius-md);
   overflow: hidden;
@@ -1051,6 +1063,31 @@ blockquote b {
   max-height: 380px;
   object-fit: contain;
   background-color: #000;
+}
+
+/* 视频加载失败覆盖层：微博/即刻共用，深色半透明 + 居中可点击 */
+.video-error-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  padding: 12px;
+  border: none;
+  border-radius: inherit;
+  background: rgba(20, 21, 24, 0.72);
+  color: rgba(255, 255, 255, 0.94);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+  transition: background 0.15s ease;
+}
+
+.video-error-overlay:hover {
+  background: rgba(20, 21, 24, 0.86);
 }
 
 /* 私信多媒体支持（图片、实况、短视频） */
@@ -1944,11 +1981,17 @@ blockquote b {
   color: var(--text-dim);
 }
 
-/* ---------- 微博图片 Hover 动效 ---------- */
-.pic-grid img {
-  transition: transform 0.18s ease, filter 0.18s ease;
+/* ---------- 微博图片 Hover 动效（各网格保持一致） ---------- */
+.pic-grid img,
+.pic-grid-2 img,
+.pic-grid-4 img,
+.pic-grid-multi img {
+  transition: transform 0.18s ease, filter 0.18s ease, opacity 0.18s ease;
 }
-.pic-grid img:hover {
+.pic-grid img:hover,
+.pic-grid-2 img:hover,
+.pic-grid-4 img:hover,
+.pic-grid-multi img:hover {
   transform: scale(1.02);
   filter: brightness(1.02);
 }
@@ -2623,15 +2666,18 @@ blockquote b {
   width: 100%;
   aspect-ratio: 1;
   object-fit: cover;
-  border-radius: var(--radius-md);
-  transition: transform 0.15s ease;
+  border-radius: var(--radius-sm, 6px);
+  background-color: var(--bg-inset);
+  transition: transform 0.18s ease, filter 0.18s ease, opacity 0.18s ease;
 }
 
 .jike-pic-item:hover {
   transform: scale(1.02);
+  filter: brightness(1.02);
 }
 
 .jike-video-box {
+  position: relative;
   margin-bottom: 12px;
   border-radius: var(--radius-md);
   overflow: hidden;
@@ -3130,8 +3176,9 @@ blockquote b {
   animation: sheet-in 0.22s var(--ease-out);
 }
 
-/* ---------- 即刻圈子（Topic）浮层样式 ---------- */
+/* ---------- 即刻圈子（Topic）浮层与内嵌样式 ---------- */
 .topic-feed-panel {
+  width: min(760px, calc(100vw - 48px));
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -3140,13 +3187,22 @@ blockquote b {
 .topic-feed-head {
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 12px 16px;
+  gap: 10px;
+  padding: 10px 14px;
   border-bottom: 1px solid var(--separator);
   background: linear-gradient(180deg, var(--jike-soft), var(--bg-card-translucent) 70%);
   -webkit-backdrop-filter: saturate(180%) blur(20px);
   backdrop-filter: saturate(180%) blur(20px);
   flex-shrink: 0;
+}
+
+.topic-feed-head.is-embedded {
+  height: auto;
+  min-height: 50px;
+  flex-wrap: wrap;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-xs);
 }
 
 .topic-feed-title {
@@ -3157,6 +3213,23 @@ blockquote b {
   flex: 1;
 }
 
+.topic-feed-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  object-fit: cover;
+  flex-shrink: 0;
+  background: var(--bg-inset);
+  box-shadow: 0 0 0 1px var(--border-light);
+}
+
+.topic-feed-title-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
+}
+
 .topic-feed-emoji {
   font-size: 18px;
   flex-shrink: 0;
@@ -3164,47 +3237,397 @@ blockquote b {
 
 .topic-feed-name {
   font-weight: 700;
-  font-size: 16px;
+  font-size: 14.5px;
+  line-height: 1.25;
   letter-spacing: -0.2px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.topic-feed-tabs {
+.topic-feed-subs {
+  font-size: 11px;
+  color: var(--text-muted);
+  line-height: 1.2;
+}
+
+.topic-feed-controls {
   display: flex;
+  align-items: center;
   gap: 6px;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.topic-sub-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-card);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: all 0.15s var(--ease-out);
+}
+
+.topic-sub-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-main);
+  border-color: var(--jike);
+}
+
+.topic-sub-btn.active {
+  background: var(--jike-soft);
+  border-color: var(--jike);
+  color: var(--jike-deep);
+  font-weight: 600;
+}
+
+.topic-pin-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-card);
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: all 0.15s var(--ease-out);
+}
+
+.topic-pin-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-main);
+  border-color: var(--jike);
+}
+
+.topic-pin-btn.active {
+  background: var(--jike-soft);
+  border-color: var(--jike);
+  color: var(--jike-deep);
+}
+
+.topic-feed-tabs,
+.topic-mode-tabs {
+  display: flex;
   flex-shrink: 0;
 }
 
-.topic-tab {
-  border: 1px solid var(--border-color);
-  background: var(--bg-card);
-  border-radius: 999px;
-  padding: 4px 14px;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--text-muted);
-  cursor: pointer;
-  transition: all 0.15s;
+.topic-mode-tabs button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
 
-.topic-tab:hover {
-  background: var(--bg-hover);
-  color: var(--text-main);
-}
-
-.topic-tab.active {
-  background: var(--jike);
-  border-color: var(--jike);
-  color: #1a1a1a;
-  font-weight: 700;
+.topic-feed-embedded {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
 }
 
 .topic-feed-body {
   flex: 1;
   overflow-y: auto;
   padding: 14px 16px 24px;
+}
+
+.topic-feed-body.is-embedded {
+  overflow: visible;
+  padding: 0;
+}
+
+.topic-list-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* 圈子照片流网格 */
+.topic-photo-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(176px, 1fr));
+  gap: 10px;
+}
+
+.topic-photo-tile {
+  position: relative;
+  aspect-ratio: 1;
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  background: var(--bg-inset);
+  box-shadow: 0 0 0 1px var(--border-light);
+  cursor: pointer;
+  transition: transform 0.18s var(--ease-out), box-shadow 0.18s var(--ease-out);
+}
+
+.topic-photo-tile:hover {
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-md);
+}
+
+.topic-photo-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  transition: transform 0.24s var(--ease-out);
+}
+
+.topic-photo-tile:hover .topic-photo-img {
+  transform: scale(1.03);
+}
+
+.topic-photo-badge {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(18, 18, 22, 0.62);
+  color: rgba(255, 255, 255, 0.94);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  pointer-events: none;
+}
+
+.topic-photo-caption {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 22px 10px 8px;
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0) 0%, rgba(0, 0, 0, 0.72) 100%);
+  color: #fff;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  opacity: 0;
+  transition: opacity 0.16s ease;
+  pointer-events: none;
+}
+
+.topic-photo-tile:hover .topic-photo-caption {
+  opacity: 1;
+}
+
+.topic-photo-author {
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.topic-photo-excerpt {
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.84);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.topic-photos-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 44px 16px;
+}
+
+/* 即刻「圈子」Tab 容器与顶部药丸栏 */
+.jike-view.is-topics-tab {
+  max-width: 780px;
+}
+
+.jike-topics-view {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.jike-topics-strip {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  overflow-x: auto;
+  padding: 2px 2px 6px;
+  scrollbar-width: none;
+}
+
+.jike-topics-strip::-webkit-scrollbar {
+  display: none;
+}
+
+.jike-topic-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  height: 32px;
+  padding: 0 11px 0 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-card);
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  box-shadow: var(--shadow-xs);
+  transition: all 0.15s var(--ease-out);
+}
+
+.jike-topic-pill:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-main);
+  border-color: var(--jike);
+}
+
+.jike-topic-pill.active {
+  background: var(--jike-soft);
+  border-color: var(--jike);
+  color: var(--text-main);
+  font-weight: 600;
+}
+
+.jike-topic-pill-icon {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  object-fit: cover;
+  flex-shrink: 0;
+  background: var(--bg-inset);
+}
+
+.jike-topic-pill-fallback {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--bg-inset);
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.jike-topic-pill-name {
+  max-width: 140px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.topic-pill-star {
+  color: var(--jike-deep);
+  flex-shrink: 0;
+}
+
+.jike-topic-pill-util,
+.jike-topic-pill-add {
+  padding: 0 12px;
+  color: var(--text-muted);
+}
+
+.jike-topic-pill-add {
+  border-style: dashed;
+}
+
+/* 找圈子浮层：我的收藏快捷区 + 搜索结果星标按钮 */
+.topic-quick-subs {
+  margin-bottom: 16px;
+  padding: 12px 14px;
+  border-radius: var(--radius-lg);
+  background: var(--bg-inset);
+  border: 1px solid var(--border-light);
+}
+
+.topic-quick-subs-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+  margin-bottom: 9px;
+}
+
+.topic-quick-subs-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.topic-quick-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 196px;
+  height: 30px;
+  padding: 0 10px 0 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-card);
+  color: var(--text-main);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.15s var(--ease-out);
+}
+
+.topic-quick-chip:hover {
+  background: var(--jike-soft);
+  border-color: var(--jike);
+}
+
+.topic-quick-icon {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  object-fit: cover;
+  flex-shrink: 0;
+}
+
+.topic-quick-label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.topic-result-star-btn {
+  align-self: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  border: 1px solid var(--border-color);
+  background: var(--bg-inset);
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: all 0.15s var(--ease-out);
+}
+
+.topic-result-star-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--jike-deep);
+  border-color: var(--jike);
+}
+
+.topic-result-star-btn.active {
+  background: var(--jike-soft);
+  border-color: var(--jike);
+  color: var(--jike-deep);
 }
 
 /* 搜索栏 */
@@ -3417,11 +3840,23 @@ blockquote b {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 12px;
   z-index: 10;
   pointer-events: none;
 }
 
+.lightbox-top-left,
+.lightbox-top-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  pointer-events: none;
+}
+
 .lightbox-counter,
+.lightbox-caption,
+.lightbox-action-btn,
 .lightbox-close-btn {
   pointer-events: auto;
 }
@@ -3436,6 +3871,38 @@ blockquote b {
   color: rgba(255, 255, 255, 0.92);
   font-size: 12.5px;
   font-weight: 600;
+  flex-shrink: 0;
+}
+
+.lightbox-caption {
+  max-width: min(46vw, 460px);
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  color: rgba(255, 255, 255, 0.84);
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lightbox-action-btn {
+  height: 32px;
+  padding: 0 13px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.14);
+  color: #fff;
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.15s ease, transform 0.15s ease;
+}
+
+.lightbox-action-btn:hover {
+  background: rgba(255, 255, 255, 0.26);
+  transform: scale(1.02);
 }
 
 .lightbox-loading-pill {
@@ -3457,6 +3924,7 @@ blockquote b {
   display: flex;
   align-items: center;
   justify-content: center;
+  flex-shrink: 0;
   cursor: pointer;
   transition: background 0.15s ease, transform 0.15s ease;
 }
@@ -3483,11 +3951,17 @@ blockquote b {
   justify-content: center;
   cursor: pointer;
   z-index: 10;
-  transition: background 0.15s ease, transform 0.15s ease;
+  transition: background 0.15s ease, opacity 0.15s ease, transform 0.15s ease;
 }
 
-.lightbox-nav:hover {
+.lightbox-nav:hover:not(:disabled) {
   background: rgba(255, 255, 255, 0.25);
+}
+
+.lightbox-nav:disabled {
+  opacity: 0.22;
+  cursor: default;
+  pointer-events: none;
 }
 
 .lightbox-nav.prev {
@@ -3502,15 +3976,17 @@ blockquote b {
   flex: 1;
   width: 100%;
   height: 100%;
-  overflow: auto;
+  overflow: hidden;
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 58px 72px 72px;
+  touch-action: none;
 }
 
+/* 放大后平移由 transform 负责，画布本身不再切换对齐方式，避免跳动 */
 .lightbox-stage.zoomed {
-  align-items: flex-start;
+  align-items: center;
   justify-content: center;
 }
 
@@ -3519,6 +3995,17 @@ blockquote b {
   display: flex;
   align-items: center;
   justify-content: center;
+  max-width: 100%;
+  max-height: 100%;
+  touch-action: none;
+}
+
+.lightbox-img-wrap.is-zoomed {
+  cursor: grab;
+}
+
+.lightbox-img-wrap.is-dragging {
+  cursor: grabbing;
 }
 
 .lightbox-img {
@@ -3529,12 +4016,27 @@ blockquote b {
   border-radius: 10px;
   box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
   cursor: zoom-in;
+  transform-origin: 0 0;
   transition: opacity 0.15s ease;
 }
 
+@keyframes lightboxImgFade {
+  from {
+    opacity: 0.38;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.lightbox-img:not(.is-loading-hd):not(.thumb-placeholder) {
+  animation: lightboxImgFade 0.14s ease-out;
+}
+
 .lightbox-img.is-zoomed {
-  cursor: zoom-out;
+  cursor: inherit;
   border-radius: 6px;
+  will-change: transform;
 }
 
 .lightbox-img.thumb-placeholder {
@@ -3545,6 +4047,15 @@ blockquote b {
   position: absolute;
   opacity: 0;
   pointer-events: none;
+}
+
+.lightbox-img-error {
+  padding: 26px 40px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.78);
+  font-size: 14px;
+  letter-spacing: 0.02em;
 }
 
 .lightbox-toolbar {

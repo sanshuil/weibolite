@@ -1,20 +1,66 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { IconCompose, IconRefresh, IconTag } from "../components/Icons";
+import {
+  IconCompose,
+  IconExternal,
+  IconPin,
+  IconPlus,
+  IconRefresh,
+  IconStar,
+  IconTag,
+} from "../components/Icons";
 import JikePostCard from "../components/JikePostCard";
-import type { LightboxState } from "../components/Lightbox";
+import type { LightboxSetter } from "../components/Lightbox";
 import ViewToolbar from "../components/ViewToolbar";
-import { TopicFeedView, TopicSearchView } from "./TopicFeedView";
+import {
+  TopicFeedView,
+  TopicSearchView,
+  emitJikeTopicsChanged,
+  type JikeTopicsChangedDetail,
+} from "./TopicFeedView";
 import { api, prettyTime } from "../lib/api";
-import type { JikeAccount, JikeNotificationItem, JikePostItem } from "../lib/types";
+import { showContextMenu } from "../lib/contextMenuBus";
+import type { JikeAccount, JikeNotificationItem, JikePostItem, JikeTopic } from "../lib/types";
 
 const DEFAULT_AVATAR =
   "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='50' fill='%233a3a3c'/%3E%3Ccircle cx='50' cy='38' r='18' fill='%238e8e93'/%3E%3Cpath d='M22 82 C22 64 36 58 50 58 C64 58 78 64 78 82 Z' fill='%238e8e93'/%3E%3C/svg%3E";
 
+type JikeSubTab = "feed" | "recommend" | "topics" | "notifications";
+
+/** 合并线上置顶常用与订阅列表：置顶排最前并标 in_shortcuts=true，其余按订阅顺序去重 */
+function mergeOnlineTopics(shortcuts: JikeTopic[], subscribed: JikeTopic[]): JikeTopic[] {
+  const seen = new Set<string>();
+  const out: JikeTopic[] = [];
+  const subById = new Map(subscribed.map((t) => [t.id, t]));
+  for (const s of shortcuts) {
+    if (!s.id || seen.has(s.id)) continue;
+    seen.add(s.id);
+    const subMatch = subById.get(s.id);
+    out.push({
+      ...subMatch,
+      ...s,
+      thumbnail_url: s.thumbnail_url || subMatch?.thumbnail_url || "",
+      subscribers_count: s.subscribers_count || subMatch?.subscribers_count || 0,
+      subscribed: true,
+      in_shortcuts: true,
+    });
+  }
+  for (const t of subscribed) {
+    if (!t.id || seen.has(t.id)) continue;
+    seen.add(t.id);
+    out.push({
+      ...t,
+      subscribed: true,
+      in_shortcuts: false,
+    });
+  }
+  return out;
+}
+
 interface Props {
   onToast: (msg: string) => void;
   onOpenUrl?: (url: string) => void;
-  onOpenLightbox?: (state: LightboxState) => void;
+  onOpenLightbox?: LightboxSetter;
   reloadSeq?: number;
   sidebarCollapsed?: boolean;
   onToggleSidebar?: () => void;
@@ -35,7 +81,7 @@ export default function JikeView({
   const [jikeLoggingIn, setJikeLoggingIn] = useState(false);
   const jikeLoginPending = useRef(false);
 
-  const [subTab, setSubTab] = useState<"feed" | "recommend" | "notifications">("feed");
+  const [subTab, setSubTab] = useState<JikeSubTab>("feed");
 
   // 关注 Feed
   const [posts, setPosts] = useState<JikePostItem[]>([]);
@@ -50,6 +96,16 @@ export default function JikeView({
   const [loadingMoreRec, setLoadingMoreRec] = useState(false);
   const [recNextKey, setRecNextKey] = useState<string | null>(null);
   const [recError, setRecError] = useState<string | null>(null);
+
+  // 线上圈子（置顶常用 + 已订阅）
+  const [subscribedTopics, setSubscribedTopics] = useState<JikeTopic[]>([]);
+  const [shortcutIds, setShortcutIds] = useState<Set<string>>(() => new Set());
+  const [topicsNextKey, setTopicsNextKey] = useState<string | null>(null);
+  const [loadingTopics, setLoadingTopics] = useState(false);
+  const [loadingMoreTopics, setLoadingMoreTopics] = useState(false);
+  const [topicsLoaded, setTopicsLoaded] = useState(false);
+  const [selectedTopicId, setSelectedTopicId] = useState<string | null>(null);
+  const [topicFeedReloadSeq, setTopicFeedReloadSeq] = useState(0);
 
   // 通知
   const [notifs, setNotifs] = useState<JikeNotificationItem[]>([]);
@@ -70,6 +126,67 @@ export default function JikeView({
   const scrollToTop = useCallback(() => {
     scrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
   }, []);
+
+  const loadTopics = useCallback(
+    async (silent = false) => {
+      if (!silent) setLoadingTopics(true);
+      try {
+        const [shortcutsRes, subscribedRes] = await Promise.allSettled([
+          api.jikeListShortcutTopics(),
+          api.jikeListSubscribedTopics(null),
+        ]);
+        const shortcuts = shortcutsRes.status === "fulfilled" ? shortcutsRes.value : [];
+        const subPage =
+          subscribedRes.status === "fulfilled"
+            ? subscribedRes.value
+            : { topics: [], load_more_key: null };
+
+        if (shortcutsRes.status === "rejected" && subscribedRes.status === "rejected") {
+          if (!silent) onToast(`加载圈子列表失败: ${subscribedRes.reason}`);
+          return;
+        }
+
+        const merged = mergeOnlineTopics(shortcuts, subPage.topics);
+        setSubscribedTopics(merged);
+        setShortcutIds(new Set(shortcuts.map((s) => s.id)));
+        setTopicsNextKey(subPage.load_more_key || null);
+        setTopicsLoaded(true);
+        setSelectedTopicId((cur) => {
+          if (cur && merged.some((t) => t.id === cur)) return cur;
+          return merged[0]?.id ?? null;
+        });
+      } catch (e) {
+        if (!silent) onToast(`加载圈子列表失败: ${e}`);
+      } finally {
+        if (!silent) setLoadingTopics(false);
+      }
+    },
+    [onToast]
+  );
+
+  const loadMoreTopics = useCallback(async () => {
+    if (!topicsNextKey || loadingMoreTopics || loadingTopics) return;
+    setLoadingMoreTopics(true);
+    try {
+      const page = await api.jikeListSubscribedTopics(topicsNextKey);
+      setSubscribedTopics((prev) => {
+        const seen = new Set(prev.map((t) => t.id));
+        const additions = page.topics
+          .filter((t) => t.id && !seen.has(t.id))
+          .map((t) => ({
+            ...t,
+            subscribed: true,
+            in_shortcuts: shortcutIds.has(t.id) || Boolean(t.in_shortcuts),
+          }));
+        return [...prev, ...additions];
+      });
+      setTopicsNextKey(page.load_more_key || null);
+    } catch (e) {
+      onToast(`加载更多圈子失败: ${e}`);
+    } finally {
+      setLoadingMoreTopics(false);
+    }
+  }, [topicsNextKey, loadingMoreTopics, loadingTopics, shortcutIds, onToast]);
 
   useEffect(() => {
     loadAccount();
@@ -92,6 +209,11 @@ export default function JikeView({
     );
     const unChanged = listen("jike-account-changed", () => {
       setPosts([]);
+      setSubscribedTopics([]);
+      setShortcutIds(new Set());
+      setTopicsNextKey(null);
+      setTopicsLoaded(false);
+      setSelectedTopicId(null);
       loadAccount();
     });
     return () => {
@@ -100,6 +222,64 @@ export default function JikeView({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // 监听全局圈子收藏/置顶变更，实时更新圈子栏并静默对齐线上顺序
+  useEffect(() => {
+    function onTopicsChanged(e: Event) {
+      const detail = (e as CustomEvent<JikeTopicsChangedDetail>).detail;
+      if (!detail || !detail.topicId) return;
+
+      setSubscribedTopics((prev) => {
+        let next = [...prev];
+        if (detail.subscribed === false) {
+          next = next.filter((t) => t.id !== detail.topicId);
+        } else if (detail.subscribed === true) {
+          const idx = next.findIndex((t) => t.id === detail.topicId);
+          if (idx >= 0) {
+            next[idx] = {
+              ...next[idx],
+              ...(detail.topic ?? {}),
+              subscribed: true,
+              in_shortcuts:
+                detail.inShortcuts !== undefined ? detail.inShortcuts : next[idx].in_shortcuts,
+            };
+          } else if (detail.topic) {
+            next.push({
+              ...detail.topic,
+              subscribed: true,
+              in_shortcuts: Boolean(detail.inShortcuts ?? detail.topic.in_shortcuts),
+            });
+          }
+        } else if (detail.inShortcuts !== undefined) {
+          next = next.map((t) =>
+            t.id === detail.topicId ? { ...t, in_shortcuts: detail.inShortcuts } : t
+          );
+        }
+
+        // 置顶圈子排最前
+        const pinned = next.filter((t) => t.in_shortcuts);
+        const others = next.filter((t) => !t.in_shortcuts);
+        const sorted = [...pinned, ...others];
+
+        setSelectedTopicId((cur) => {
+          if (detail.subscribed === false && cur === detail.topicId) {
+            return sorted[0]?.id ?? null;
+          }
+          if (!cur && sorted.length > 0) return sorted[0].id;
+          return cur;
+        });
+
+        setShortcutIds(new Set(pinned.map((t) => t.id)));
+        return sorted;
+      });
+
+      if (account) {
+        void loadTopics(true);
+      }
+    }
+    window.addEventListener("jike-topics-changed", onTopicsChanged);
+    return () => window.removeEventListener("jike-topics-changed", onTopicsChanged);
+  }, [account, loadTopics]);
 
   async function handleJikeLogin() {
     setJikeLoggingIn(true);
@@ -119,7 +299,10 @@ export default function JikeView({
     if (reloadSeq === 0 || !account) return;
     if (subTab === "feed") loadFeed();
     else if (subTab === "recommend") loadRecommend();
-    else loadNotifications();
+    else if (subTab === "topics") {
+      void loadTopics();
+      setTopicFeedReloadSeq((n) => n + 1);
+    } else loadNotifications();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reloadSeq]);
 
@@ -130,6 +313,7 @@ export default function JikeView({
       setAccount(acc);
       if (acc) {
         loadFeed();
+        void loadTopics();
       }
     } catch (e) {
       setFeedError(String(e));
@@ -256,18 +440,86 @@ export default function JikeView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [subTab, recNextKey, loadingMoreRec, loadingRec]);
 
-  function switchTab(t: "feed" | "recommend" | "notifications") {
+  function switchTab(t: JikeSubTab) {
     setSubTab(t);
     if (t === "recommend" && recPosts.length === 0) {
       loadRecommend();
+    } else if (t === "topics" && !topicsLoaded && !loadingTopics) {
+      void loadTopics();
     } else if (t === "notifications" && notifs.length === 0) {
       loadNotifications();
     }
   }
 
+  const handleTopicPillContextMenu = useCallback(
+    (e: React.MouseEvent, t: JikeTopic) => {
+      const pinned = Boolean(t.in_shortcuts || shortcutIds.has(t.id));
+      showContextMenu(e, [
+        {
+          label: pinned ? "取消置顶" : "置顶到常用",
+          icon: <IconPin size={13} filled={pinned} />,
+          onSelect: async () => {
+            try {
+              await api.jikeSetTopicShortcut(t.id, !pinned);
+              onToast(!pinned ? `已置顶「${t.content}」到常用圈子` : `已取消置顶「${t.content}」`);
+              emitJikeTopicsChanged({
+                topicId: t.id,
+                subscribed: true,
+                inShortcuts: !pinned,
+                topic: { ...t, in_shortcuts: !pinned },
+              });
+            } catch (err) {
+              const msg = String(err);
+              onToast(
+                msg.includes("6") || msg.toLowerCase().includes("limit")
+                  ? `置顶失败：常用圈子最多置顶 6 个（${msg}）`
+                  : `置顶操作失败: ${msg}`
+              );
+            }
+          },
+        },
+        {
+          label: "取消收藏（退出圈子）",
+          icon: <IconStar size={13} />,
+          onSelect: async () => {
+            try {
+              await api.jikeSetTopicSubscription(t.id, false);
+              onToast(`已取消收藏「${t.content}」`);
+              emitJikeTopicsChanged({
+                topicId: t.id,
+                subscribed: false,
+                inShortcuts: false,
+              });
+            } catch (err) {
+              onToast(`取消收藏失败: ${err}`);
+            }
+          },
+        },
+        { type: "separator" },
+        {
+          label: "在浏览器中打开圈子",
+          icon: <IconExternal size={13} />,
+          onSelect: () => {
+            onOpenUrl?.(`https://web.okjike.com/topic/${t.id}`);
+          },
+        },
+      ]);
+    },
+    [shortcutIds, onToast, onOpenUrl]
+  );
+
+  const selectedTopic = useMemo(
+    () =>
+      subscribedTopics.find((t) => t.id === selectedTopicId) ??
+      subscribedTopics[0] ??
+      null,
+    [subscribedTopics, selectedTopicId]
+  );
+
   const isBusy =
     (subTab === "feed" && loadingFeed) ||
     (subTab === "recommend" && loadingRec) ||
+    (subTab === "topics" && loadingTopics) ||
     (subTab === "notifications" && loadingNotifs);
 
   function refreshActive() {
@@ -277,7 +529,10 @@ export default function JikeView({
     }
     if (subTab === "feed") loadFeed();
     else if (subTab === "recommend") loadRecommend();
-    else loadNotifications();
+    else if (subTab === "topics") {
+      void loadTopics();
+      setTopicFeedReloadSeq((n) => n + 1);
+    } else loadNotifications();
   }
 
   return (
@@ -308,6 +563,15 @@ export default function JikeView({
                 onClick={() => switchTab("recommend")}
               >
                 推荐
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={subTab === "topics"}
+                className={subTab === "topics" ? "active" : ""}
+                onClick={() => switchTab("topics")}
+              >
+                圈子
               </button>
               <button
                 type="button"
@@ -357,7 +621,7 @@ export default function JikeView({
       />
 
       <div className="view-scroll" ref={scrollRef}>
-        <div className="jike-view">
+        <div className={`jike-view ${subTab === "topics" ? "is-topics-tab" : ""}`}>
           {loadingAccount && (
             <div className="hint-center">正在同步即刻账号与动态…</div>
           )}
@@ -474,6 +738,117 @@ export default function JikeView({
             </>
           )}
 
+          {!loadingAccount && account && subTab === "topics" && (
+            <div className="jike-topics-view">
+              {loadingTopics && subscribedTopics.length === 0 ? (
+                <div className="hint-center">正在同步线上收藏圈子…</div>
+              ) : subscribedTopics.length === 0 ? (
+                <div className="jike-empty-card card">
+                  <div className="jike-logo-badge">我的圈子</div>
+                  <h3>还没有收藏的圈子</h3>
+                  <p className="jike-empty-tip">
+                    搜索并加入感兴趣的即刻圈子，会自动与即刻线上同步，并支持原地刷列表与照片流。
+                  </p>
+                  <div className="jike-empty-actions">
+                    <button
+                      type="button"
+                      className="primary"
+                      onClick={() => setTopicOverlay({ mode: "search" })}
+                    >
+                      找圈子
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  {/* 我的圈子横向药丸栏 */}
+                  <div className="jike-topics-strip" role="tablist" aria-label="我的圈子">
+                    {subscribedTopics.map((t) => {
+                      const active = selectedTopic?.id === t.id;
+                      const pinned = Boolean(t.in_shortcuts || shortcutIds.has(t.id));
+                      return (
+                        <button
+                          key={t.id}
+                          type="button"
+                          role="tab"
+                          aria-selected={active}
+                          className={`jike-topic-pill ${active ? "active" : ""} ${
+                            pinned ? "is-pinned" : ""
+                          }`}
+                          onClick={() => setSelectedTopicId(t.id)}
+                          onContextMenu={(e) => handleTopicPillContextMenu(e, t)}
+                          title={`${t.content}${pinned ? "（置顶常用）" : ""} · 右键可置顶或取消收藏`}
+                        >
+                          {t.thumbnail_url ? (
+                            <img
+                              src={t.thumbnail_url}
+                              alt=""
+                              className="jike-topic-pill-icon"
+                              referrerPolicy="no-referrer"
+                              onError={(e) => {
+                                (e.currentTarget as HTMLImageElement).style.display = "none";
+                              }}
+                            />
+                          ) : (
+                            <span className="jike-topic-pill-fallback">
+                              <IconTag size={11} />
+                            </span>
+                          )}
+                          <span className="jike-topic-pill-name">{t.content}</span>
+                          {pinned && (
+                            <IconStar
+                              size={10}
+                              filled
+                              className="topic-pill-star"
+                            />
+                          )}
+                        </button>
+                      );
+                    })}
+
+                    {topicsNextKey && (
+                      <button
+                        type="button"
+                        className="jike-topic-pill jike-topic-pill-util"
+                        onClick={() => void loadMoreTopics()}
+                        disabled={loadingMoreTopics}
+                      >
+                        {loadingMoreTopics ? "加载中…" : "加载更多"}
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      className="jike-topic-pill jike-topic-pill-add"
+                      onClick={() => setTopicOverlay({ mode: "search" })}
+                      title="搜索并收藏更多即刻圈子"
+                    >
+                      <IconPlus size={12} />
+                      <span>找圈子</span>
+                    </button>
+                  </div>
+
+                  {/* 原地内嵌圈子动态流（精选/广场 + 列表/照片流） */}
+                  {selectedTopic && (
+                    <TopicFeedView
+                      embedded
+                      topicId={selectedTopic.id}
+                      topicName={selectedTopic.content}
+                      initialTopic={selectedTopic}
+                      reloadSeq={topicFeedReloadSeq}
+                      onToast={onToast}
+                      onOpenUrl={onOpenUrl}
+                      onOpenLightbox={onOpenLightbox}
+                      onOpenTopic={(tid, tname) =>
+                        setTopicOverlay({ mode: "feed", topicId: tid, topicName: tname })
+                      }
+                    />
+                  )}
+                </>
+              )}
+            </div>
+          )}
+
           {!loadingAccount && account && subTab === "notifications" && (
             <div className="jike-notifs-list card">
               {loadingNotifs && notifs.length === 0 && (
@@ -517,6 +892,7 @@ export default function JikeView({
       {/* 圈子浮层：搜索 / 圈内动态 */}
       {topicOverlay?.mode === "search" && (
         <TopicSearchView
+          subscribedTopics={subscribedTopics}
           onToast={onToast}
           onClose={() => setTopicOverlay(null)}
           onOpenTopic={(tid, tname) =>
@@ -529,6 +905,7 @@ export default function JikeView({
         <TopicFeedView
           topicId={topicOverlay.topicId}
           topicName={topicOverlay.topicName}
+          initialTopic={subscribedTopics.find((t) => t.id === topicOverlay.topicId)}
           onToast={onToast}
           onClose={() => setTopicOverlay(null)}
           onOpenUrl={onOpenUrl}

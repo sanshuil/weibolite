@@ -396,3 +396,33 @@ export function IconLink(props: IconProps) {
     </svg>
   );
 }
+
+export function IconGrid(props: IconProps) {
+  return (
+    <svg {...base(props.size ?? 14, props)}>
+      <rect x="3.5" y="3.5" width="7" height="7" rx="1.5" />
+      <rect x="13.5" y="3.5" width="7" height="7" rx="1.5" />
+      <rect x="3.5" y="13.5" width="7" height="7" rx="1.5" />
+      <rect x="13.5" y="13.5" width="7" height="7" rx="1.5" />
+    </svg>
+  );
+}
+
+export function IconList(props: IconProps) {
+  return (
+    <svg {...base(props.size ?? 14, props)}>
+      <path d="M8.5 6.5h11.5M8.5 12h11.5M8.5 17.5h11.5" />
+      <circle cx="4.5" cy="6.5" r="0.9" fill="currentColor" stroke="none" />
+      <circle cx="4.5" cy="12" r="0.9" fill="currentColor" stroke="none" />
+      <circle cx="4.5" cy="17.5" r="0.9" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
+export function IconPlus(props: IconProps) {
+  return (
+    <svg {...base(props.size ?? 13, props)}>
+      <path d="M12 5v14M5 12h14" />
+    </svg>
+  );
+}

@@ -15,6 +15,7 @@ import type {
   JikeFeedPage,
   JikeNotificationItem,
   JikePostItem,
+  JikeTopic,
   JikeTopicPage,
   JikeTopicSearchPage,
   ResolvedLink,
@@ -199,6 +200,22 @@ export const api = {
       tab: tab || null,
       loadMoreKey: loadMoreKey || null,
     }),
+  /** 拉取当前账号线上已加入/收藏的圈子列表 */
+  jikeListSubscribedTopics: (loadMoreKey?: string | null) =>
+    invoke<JikeTopicSearchPage>("jike_list_subscribed_topics", {
+      loadMoreKey: loadMoreKey || null,
+    }),
+  /** 拉取线上置顶常用圈子列表 */
+  jikeListShortcutTopics: () => invoke<JikeTopic[]>("jike_list_shortcut_topics"),
+  /** 获取单个圈子详情（含实时图标、订阅人数、收藏/置顶状态） */
+  jikeGetTopicDetail: (topicId: string) =>
+    invoke<JikeTopic>("jike_get_topic_detail", { topicId }),
+  /** 切换线上圈子收藏/加入状态 */
+  jikeSetTopicSubscription: (topicId: string, subscribed: boolean) =>
+    invoke<boolean>("jike_set_topic_subscription", { topicId, subscribed }),
+  /** 切换线上圈子置顶常用状态 */
+  jikeSetTopicShortcut: (topicId: string, pinned: boolean) =>
+    invoke<boolean>("jike_set_topic_shortcut", { topicId, pinned }),
 };
 
 /**
@@ -218,6 +235,32 @@ export function imgProxy(u?: string | null): string {
     return `weiboimg://localhost/${encodeURIComponent(u)}`;
   }
   return u;
+}
+
+/**
+ * 即刻图片列表/网格缩略图派生：
+ * 即刻 CDN（七牛 imageMogr2）默认 middlePicUrl 为 1500x2000，单图常达数百 KB；
+ * 网格展示时按需缩至 480x480 / 720x720，体积直降约 80%~90%，点开灯箱再以缩略图秒显并无缝切原图。
+ * 跳过 GIF 动图、带签名参数以及原本尺寸已足够小的 URL。
+ */
+export function jikeThumb(u?: string | null, maxSize = 480): string {
+  if (!u) return "";
+  if (
+    !u.includes("ruguoapp.com") ||
+    !u.includes("imageMogr2") ||
+    /[?&]token=/i.test(u) ||
+    /\.gif(\?|$)/i.test(u)
+  ) {
+    return u;
+  }
+  return u.replace(/\/thumbnail\/(\d+)x(\d+)/, (full, wStr, hStr) => {
+    const w = Number(wStr);
+    const h = Number(hStr);
+    if (!Number.isFinite(w) || !Number.isFinite(h) || Math.max(w, h) <= maxSize) {
+      return full;
+    }
+    return `/thumbnail/${maxSize}x${maxSize}`;
+  });
 }
 
 /** 把各种时间表示统一解析成毫秒时间戳（解析失败返回 0）

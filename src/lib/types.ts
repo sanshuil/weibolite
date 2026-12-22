@@ -339,6 +339,8 @@ export interface JikeTopic {
   brief_intro: string;
   subscribers_count: number;
   thumbnail_url: string;
+  subscribed?: boolean;
+  in_shortcuts?: boolean;
 }
 
 export interface JikeTopicSearchPage {

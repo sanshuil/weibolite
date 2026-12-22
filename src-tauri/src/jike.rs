@@ -116,6 +116,10 @@ pub struct JikeTopic {
     pub brief_intro: String,
     pub subscribers_count: i64,
     pub thumbnail_url: String,
+    #[serde(default)]
+    pub subscribed: bool,
+    #[serde(default)]
+    pub in_shortcuts: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -450,6 +454,52 @@ impl JikeManager {
                 )
                 .header("App-Version", DEFAULT_APP_VERSION)
                 .json(body)
+        };
+
+        let mut res = send(&acc).send().await.map_err(|e| format!("请求失败: {e}"))?;
+
+        // 401 自动续期一次重试
+        if res.status().as_u16() == 401 {
+            if let Ok(()) = self.refresh_tokens(&mut acc).await {
+                {
+                    let mut guard = self.account.lock().await;
+                    *guard = Some(acc.clone());
+                }
+                res = send(&acc).send().await.map_err(|e| format!("重试失败: {e}"))?;
+            }
+        }
+
+        if !res.status().is_success() {
+            let status = res.status();
+            let err_text = res.text().await.unwrap_or_default();
+            return Err(format!("接口返回错误 [{status}]: {err_text}"));
+        }
+
+        let json_val = res.json::<Value>().await.map_err(|e| format!("解析 JSON 失败: {e}"))?;
+        Ok(json_val)
+    }
+
+    /// 发起即刻 GET API 请求，支持 401 自动重试续期
+    pub async fn request_get_json(&self, path: &str) -> Result<Value, String> {
+        let mut acc = self
+            .load_account()
+            .await
+            .ok_or_else(|| "未登录即刻：请在「设置 → 即刻账号」中用浏览器扫码登录".to_string())?;
+
+        let url = format!("{DEFAULT_ENDPOINT}{path}");
+
+        let send = |acc: &JikeAccount| {
+            self.client
+                .get(&url)
+                .header("x-jike-access-token", &acc.access_token)
+                .header("x-jike-refresh-token", &acc.refresh_token)
+                .header("bundleid", DEFAULT_BUNDLE_ID)
+                .header("x-jike-device-id", &acc.device_id)
+                .header(
+                    "x-jike-device-properties",
+                    json!({ "idfv": acc.idfv }).to_string(),
+                )
+                .header("App-Version", DEFAULT_APP_VERSION)
         };
 
         let mut res = send(&acc).send().await.map_err(|e| format!("请求失败: {e}"))?;
@@ -1081,8 +1131,45 @@ pub async fn unlike_post(post_id: String, post_type: String) -> Result<Value, St
     mgr.request_json(path, &body).await
 }
 
-/// 把即刻圈子搜索结果转成 JikeTopic
+/// URL query 参数安全编码（保留 RFC 3986 非保留字符）
+fn encode_query_component(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for b in input.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{:02X}", b));
+        }
+    }
+    out
+}
+
+/// 把即刻圈子原始对象转成 JikeTopic
 fn map_topic(t: &Value) -> JikeTopic {
+    fn pick_non_empty(v: Option<&Value>) -> Option<&str> {
+        v.and_then(|s| s.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+    let thumbnail_url = pick_non_empty(t.pointer("/squarePicture/thumbnailUrl"))
+        .or_else(|| pick_non_empty(t.pointer("/squarePicture/smallPicUrl")))
+        .or_else(|| pick_non_empty(t.pointer("/squarePicture/picUrl")))
+        .or_else(|| pick_non_empty(t.get("thumbnailUrl")))
+        .or_else(|| pick_non_empty(t.get("pictureUrl")))
+        .unwrap_or("")
+        .to_string();
+
+    let subscribed = t
+        .get("subscribedStatusRawValue")
+        .and_then(|n| n.as_i64())
+        .map(|n| n > 0)
+        .unwrap_or(false);
+
+    let in_shortcuts = t
+        .get("inShortcuts")
+        .and_then(|b| b.as_bool())
+        .unwrap_or(false);
+
     JikeTopic {
         id: t.get("id").and_then(|s| s.as_str()).unwrap_or("").to_string(),
         content: t.get("content").and_then(|s| s.as_str()).unwrap_or("").to_string(),
@@ -1092,12 +1179,159 @@ fn map_topic(t: &Value) -> JikeTopic {
             .unwrap_or("")
             .to_string(),
         subscribers_count: t.get("subscribersCount").and_then(|n| n.as_i64()).unwrap_or(0),
-        thumbnail_url: t
-            .get("thumbnailUrl")
+        thumbnail_url,
+        subscribed,
+        in_shortcuts,
+    }
+}
+
+/// 拉取当前账号线上已订阅/收藏的圈子列表
+pub async fn jike_list_subscribed_topics(
+    load_more_key: Option<String>,
+) -> Result<JikeTopicSearchPage, String> {
+    let mgr = get_jike_manager();
+    let acc = mgr
+        .load_account()
+        .await
+        .ok_or_else(|| "未登录即刻：请在「设置 → 即刻账号」中用浏览器扫码登录".to_string())?;
+
+    let mut username = acc.username.trim().to_string();
+    if username.is_empty() {
+        let profile = mgr.request_get_json("/1.0/users/profile").await?;
+        username = profile
+            .pointer("/user/username")
+            .or_else(|| profile.get("username"))
             .and_then(|s| s.as_str())
             .unwrap_or("")
-            .to_string(),
+            .trim()
+            .to_string();
     }
+    if username.is_empty() {
+        return Err("无法获取即刻用户名，请重新登录即刻".into());
+    }
+
+    let mut body = json!({
+        "username": username,
+        "limit": 30,
+        "sortBy": "DEFAULT"
+    });
+    if let Some(ref k) = load_more_key {
+        if let Ok(parsed_k) = serde_json::from_str::<Value>(k) {
+            body["loadMoreKey"] = parsed_k;
+        } else {
+            body["loadMoreKey"] = json!(k);
+        }
+    }
+
+    let val = mgr.request_json("/1.0/topics/listSubscribed", &body).await?;
+    let list = val
+        .get("data")
+        .and_then(|d| d.as_array())
+        .cloned()
+        .unwrap_or_default();
+
+    let topics: Vec<JikeTopic> = list
+        .iter()
+        .map(|raw| {
+            let mut topic = map_topic(raw);
+            // listSubscribed 返回的圈子，若 subscribedStatusRawValue 缺省也视为已收藏
+            topic.subscribed = raw
+                .get("subscribedStatusRawValue")
+                .and_then(|n| n.as_i64())
+                .map(|n| n > 0)
+                .unwrap_or(true);
+            topic
+        })
+        .collect();
+
+    let next_key = val
+        .get("loadMoreKey")
+        .filter(|v| !v.is_null())
+        .map(|v| {
+            v.as_str()
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| v.to_string())
+        });
+
+    Ok(JikeTopicSearchPage {
+        topics,
+        load_more_key: next_key,
+    })
+}
+
+/// 拉取线上置顶常用圈子列表
+pub async fn jike_list_shortcut_topics() -> Result<Vec<JikeTopic>, String> {
+    let mgr = get_jike_manager();
+    let val = mgr.request_get_json("/1.0/shortcuts/listTopping").await?;
+    let list = val
+        .pointer("/data/shortcuts")
+        .and_then(|d| d.as_array())
+        .cloned()
+        .unwrap_or_default();
+
+    let topics: Vec<JikeTopic> = list
+        .iter()
+        .map(|raw| {
+            let mut topic = map_topic(raw);
+            topic.in_shortcuts = true;
+            topic.subscribed = true;
+            topic
+        })
+        .collect();
+
+    Ok(topics)
+}
+
+/// 拉取单个圈子详情
+pub async fn jike_get_topic_detail(topic_id: String) -> Result<JikeTopic, String> {
+    let tid = topic_id.trim();
+    if tid.is_empty() {
+        return Err("圈子 ID 不能为空".into());
+    }
+    let mgr = get_jike_manager();
+    let path = format!("/1.0/topics/getDetail?id={}", encode_query_component(tid));
+    let val = mgr.request_get_json(&path).await?;
+    let data = val
+        .get("data")
+        .ok_or_else(|| "获取圈子详情失败：响应缺少 data".to_string())?;
+    Ok(map_topic(data))
+}
+
+/// 切换圈子线上收藏/加入状态
+pub async fn jike_set_topic_subscription(topic_id: String, subscribed: bool) -> Result<bool, String> {
+    let tid = topic_id.trim();
+    if tid.is_empty() {
+        return Err("圈子 ID 不能为空".into());
+    }
+    let mgr = get_jike_manager();
+    let body = json!({
+        "subscribed": subscribed,
+        "push": subscribed,
+        "topicObjectId": tid
+    });
+    let val = mgr
+        .request_json("/1.0/users/topics/changeSubscriptionStatus", &body)
+        .await?;
+    Ok(val.get("success").and_then(|v| v.as_bool()).unwrap_or(true))
+}
+
+/// 切换圈子线上置顶常用状态
+pub async fn jike_set_topic_shortcut(topic_id: String, pinned: bool) -> Result<bool, String> {
+    let tid = topic_id.trim();
+    if tid.is_empty() {
+        return Err("圈子 ID 不能为空".into());
+    }
+    let mgr = get_jike_manager();
+    let path = if pinned {
+        "/1.0/shortcuts/management/topic/add"
+    } else {
+        "/1.0/shortcuts/management/topic/remove"
+    };
+    let body = json!({
+        "id": tid
+    });
+    let val = mgr.request_json(path, &body).await?;
+    Ok(val.get("success").and_then(|v| v.as_bool()).unwrap_or(true))
 }
 
 /// 搜索即刻圈子

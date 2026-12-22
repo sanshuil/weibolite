@@ -204,11 +204,16 @@ export default function ChatInspector({
       const m = messages[i];
       if (!m.media) continue;
       for (const md of m.media) {
+        const isLive = Boolean(md.live_photo_video_url);
         const isVideo =
           md.media_type === 3 ||
-          (!md.live_photo_video_url &&
-            (md.url.endsWith(".mov") || md.url.endsWith(".mp4")));
-        if (isVideo) continue;
+          (!isLive && (md.url.endsWith(".mov") || md.url.endsWith(".mp4")));
+        const isFile =
+          Boolean(md.file_name) ||
+          md.media_type === 4 ||
+          md.media_type === 5 ||
+          (md.media_type === 0 && Boolean(md.fid));
+        if (isLive || isVideo || isFile) continue;
         const full = md.url || md.preview_url;
         if (!full || seen.has(full)) continue;
         seen.add(full);

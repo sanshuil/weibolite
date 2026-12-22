@@ -1051,6 +1051,33 @@ async fn jike_topic_feed(
     jike::jike_topic_feed(topic_id, tab, load_more_key).await
 }
 
+#[tauri::command]
+async fn jike_list_subscribed_topics(
+    load_more_key: Option<String>,
+) -> Result<jike::JikeTopicSearchPage, String> {
+    jike::jike_list_subscribed_topics(load_more_key).await
+}
+
+#[tauri::command]
+async fn jike_list_shortcut_topics() -> Result<Vec<jike::JikeTopic>, String> {
+    jike::jike_list_shortcut_topics().await
+}
+
+#[tauri::command]
+async fn jike_get_topic_detail(topic_id: String) -> Result<jike::JikeTopic, String> {
+    jike::jike_get_topic_detail(topic_id).await
+}
+
+#[tauri::command]
+async fn jike_set_topic_subscription(topic_id: String, subscribed: bool) -> Result<bool, String> {
+    jike::jike_set_topic_subscription(topic_id, subscribed).await
+}
+
+#[tauri::command]
+async fn jike_set_topic_shortcut(topic_id: String, pinned: bool) -> Result<bool, String> {
+    jike::jike_set_topic_shortcut(topic_id, pinned).await
+}
+
 // ---------- 图片代理协议 ----------
 // 新浪图床对 Referer 做了 ACL（tauri://localhost 会被 403 denied by Referer ACL），
 // WKWebView 对 <meta referrer> 的支持也不可靠，所以图片统一走 Rust 侧代理：
@@ -1092,8 +1119,8 @@ struct ImgCache {
 }
 
 impl ImgCache {
-    const MAX_BYTES: usize = 64 * 1024 * 1024;
-    const MAX_ENTRIES: usize = 240;
+    const MAX_BYTES: usize = 128 * 1024 * 1024;
+    const MAX_ENTRIES: usize = 600;
     const MAX_ITEM_BYTES: usize = 8 * 1024 * 1024;
 
     fn new() -> Self {
@@ -1161,7 +1188,8 @@ fn shared_img_client() -> &'static reqwest::Client {
             .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15")
             .connect_timeout(std::time::Duration::from_secs(8))
             .timeout(std::time::Duration::from_secs(20))
-            .pool_max_idle_per_host(12)
+            .tcp_nodelay(true)
+            .pool_max_idle_per_host(24)
             .build()
             .expect("img client")
     })
@@ -1487,8 +1515,9 @@ pub fn run() {
                             let resp = tauri::http::Response::builder()
                                 .status(200)
                                 .header("Content-Type", ct)
+                                .header("Content-Length", bytes.len().to_string())
                                 .header("Access-Control-Allow-Origin", "*")
-                                .header("Cache-Control", "max-age=86400")
+                                .header("Cache-Control", "public, max-age=604800, immutable")
                                 .body(bytes)
                                 .unwrap_or_else(|_| tauri::http::Response::new(Vec::new()));
                             responder.respond(resp);
@@ -1507,7 +1536,15 @@ pub fn run() {
                         }
                     }
                 } else if raw.contains("video.weibocdn.com") || raw.contains("video.weibo.com") {
+                    // 高清视频流需要登录态，Cookie 必须是拥有 'static 生命周期的字符串
+                    // （cfg() 返回 clone 后的 Config，正好可安全移入 spawn 的任务）
                     req_builder = req_builder.header("Referer", "https://m.weibo.cn/");
+                    if let Some(st) = crate::state::GLOBAL_STATE.get() {
+                        let c = st.cfg().cookie;
+                        if !c.is_empty() {
+                            req_builder = req_builder.header("Cookie", c);
+                        }
+                    }
                 } else {
                     req_builder = req_builder.header("Referer", "https://m.weibo.cn/");
                 }
@@ -1519,6 +1556,7 @@ pub fn run() {
 
                 match req_builder.send().await {
                     Ok(r) => {
+                        // 上游 206/200 等状态原样透传，浏览器才能正确处理 Range 分段
                         let status = r.status().as_u16();
                         let ct = r
                             .headers()
@@ -1526,11 +1564,37 @@ pub fn run() {
                             .and_then(|v| v.to_str().ok())
                             .unwrap_or("application/octet-stream")
                             .to_string();
+                        // 必须在 r.bytes() 消费响应之前读取分段/长度信息
                         let cr = r
                             .headers()
                             .get("content-range")
                             .and_then(|v| v.to_str().ok())
                             .map(|s| s.to_string());
+                        let cl = r
+                            .headers()
+                            .get(reqwest::header::CONTENT_LENGTH)
+                            .and_then(|v| v.to_str().ok())
+                            .map(|s| s.to_string());
+
+                        // 登录失效时视频接口会回 HTML/JSON，直接塞给 <video> 只会黑屏不报错
+                        let is_video_request = raw.contains("video.weibocdn.com")
+                            || raw.contains("video.weibo.com")
+                            || ct.starts_with("video/");
+                        let ct_lower = ct.to_ascii_lowercase();
+                        if is_video_request
+                            && (ct_lower.starts_with("text/")
+                                || ct_lower.contains("json")
+                                || ct_lower.contains("html"))
+                        {
+                            eprintln!("[weiboimg] 视频响应类型异常 {status} {ct}: {raw}");
+                            let resp = tauri::http::Response::builder()
+                                .status(415)
+                                .body(Vec::new())
+                                .unwrap_or_else(|_| tauri::http::Response::new(Vec::new()));
+                            responder.respond(resp);
+                            return;
+                        }
+
                         let bytes = r.bytes().await.unwrap_or_default().to_vec();
 
                         // 仅缓存 200 OK 的非视频图片资源
@@ -1552,7 +1616,12 @@ pub fn run() {
                         if let Some(cr_val) = cr {
                             b = b.header("Content-Range", cr_val);
                         }
-                        if status == 200 {
+                        if let Some(cl_val) = cl {
+                            b = b.header("Content-Length", cl_val);
+                        }
+                        if status == 200 && !is_range && !ct_lower.starts_with("video/") {
+                            b = b.header("Cache-Control", "public, max-age=604800, immutable");
+                        } else if status == 200 {
                             b = b.header("Cache-Control", "max-age=86400");
                         }
                         responder.respond(b.body(bytes).unwrap_or_else(|_| {
@@ -1773,7 +1842,12 @@ pub fn run() {
             jike_unlike_comment,
             jike_get_video_url,
             jike_topic_search,
-            jike_topic_feed
+            jike_topic_feed,
+            jike_list_subscribed_topics,
+            jike_list_shortcut_topics,
+            jike_get_topic_detail,
+            jike_set_topic_subscription,
+            jike_set_topic_shortcut
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

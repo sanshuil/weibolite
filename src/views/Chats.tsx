@@ -751,6 +751,7 @@ export default function Chats({
   const cursorRef = useRef("");
   const chatRef = useRef<ChatItem | null>(null);
   const reqSeqRef = useRef(0);
+  const lightboxSeqRef = useRef(0);
   const stickBottomRef = useRef(true);
   const listWidthRef = useRef(listWidth);
   const highlightTimerRef = useRef<number | null>(null);
@@ -1068,18 +1069,35 @@ export default function Chats({
     [jumpToMessageId, messages, onToast]
   );
 
-  /** 汇总当前会话里所有可预览图片 */
+  /** 汇总当前会话里所有可预览图片（携带发送者·时间与「定位原消息」动作） */
   const chatGallery = useMemo<LightboxItem[]>(() => {
     const items: LightboxItem[] = [];
     const seen = new Set<string>();
     for (const m of messages) {
+      const senderLabel = m.is_self
+        ? currentUser?.screen_name || m.sender || "我"
+        : m.sender || activeChat?.title || "";
+      const caption = [senderLabel, prettyTime(m.created_at)].filter(Boolean).join(" · ");
+      const msgId = m.id;
+      const jumpAction = {
+        label: "定位原消息",
+        onClick: () => {
+          void jumpToMessageId(msgId);
+        },
+      };
+
       if (m.media) {
         for (const md of m.media) {
           const isLive = Boolean(md.live_photo_video_url);
           const isVideo =
             md.media_type === 3 ||
             (!isLive && (md.url.endsWith(".mov") || md.url.endsWith(".mp4")));
-          if (isLive || isVideo) continue;
+          const isFile =
+            Boolean(md.file_name) ||
+            md.media_type === 4 ||
+            md.media_type === 5 ||
+            (md.media_type === 0 && Boolean(md.fid));
+          if (isLive || isVideo || isFile) continue;
           const src = md.url || md.preview_url;
           if (!src || seen.has(src)) continue;
           seen.add(src);
@@ -1087,6 +1105,8 @@ export default function Chats({
             src,
             thumb: md.preview_url && md.preview_url !== src ? md.preview_url : undefined,
             rawUrl: src,
+            caption: caption || undefined,
+            action: jumpAction,
           });
         }
       }
@@ -1096,25 +1116,37 @@ export default function Chats({
           for (const img of q.images) {
             if (!img || seen.has(img)) continue;
             seen.add(img);
-            items.push({ src: img, rawUrl: img });
+            items.push({
+              src: img,
+              rawUrl: img,
+              caption: caption || undefined,
+              action: jumpAction,
+            });
           }
         }
       }
     }
     return items;
-  }, [messages]);
+  }, [messages, currentUser?.screen_name, activeChat?.title, jumpToMessageId]);
 
   const handlePreviewImage = useCallback(
     (url: string, thumb?: string) => {
       if (!onOpenLightbox || !url) return;
       const idx = chatGallery.findIndex((it) => it.src === url || it.thumb === url);
+      const seq = ++lightboxSeqRef.current;
+      const sessionId = `chat:${activeChat?.id || ""}:${seq}`;
       if (idx >= 0) {
-        onOpenLightbox({ items: chatGallery, index: idx });
+        onOpenLightbox({ items: chatGallery, index: idx, loop: false, sessionId });
       } else {
-        onOpenLightbox({ items: [{ src: url, thumb, rawUrl: url }], index: 0 });
+        onOpenLightbox({
+          items: [{ src: url, thumb, rawUrl: url }],
+          index: 0,
+          loop: false,
+          sessionId,
+        });
       }
     },
-    [chatGallery, onOpenLightbox]
+    [chatGallery, onOpenLightbox, activeChat?.id]
   );
 
   const handleChatImageContextMenu = useCallback(

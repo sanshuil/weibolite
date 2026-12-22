@@ -15,6 +15,7 @@ import {
   IconUser,
 } from "./Icons";
 import { buildGallery, toLargePic, type LightboxState } from "./Lightbox";
+import GridImage from "./GridImage";
 import RichText from "./RichText";
 
 const DEFAULT_AVATAR = "https://h5.sinaimg.cn/upload/108/1866/2022/11/02/default_avatar_male_180.png";
@@ -77,12 +78,8 @@ function PicGrid({
   if (count === 1) {
     return (
       <div className="pic-single">
-        <img
+        <GridImage
           src={imgProxy(pics[0])}
-          alt=""
-          referrerPolicy="no-referrer"
-          loading="lazy"
-          decoding="async"
           onClick={() => onPreview(0)}
           onContextMenu={(e) => onContextMenuPic?.(e, 0)}
           className="pic-clickable"
@@ -95,13 +92,9 @@ function PicGrid({
     return (
       <div className="pic-grid-2">
         {pics.map((p, i) => (
-          <img
+          <GridImage
             key={i}
             src={imgProxy(p)}
-            alt=""
-            referrerPolicy="no-referrer"
-            loading="lazy"
-            decoding="async"
             onClick={() => onPreview(i)}
             onContextMenu={(e) => onContextMenuPic?.(e, i)}
             className="pic-clickable"
@@ -115,13 +108,9 @@ function PicGrid({
     return (
       <div className="pic-grid-4">
         {pics.map((p, i) => (
-          <img
+          <GridImage
             key={i}
             src={imgProxy(p)}
-            alt=""
-            referrerPolicy="no-referrer"
-            loading="lazy"
-            decoding="async"
             onClick={() => onPreview(i)}
             onContextMenu={(e) => onContextMenuPic?.(e, i)}
             className="pic-clickable"
@@ -134,13 +123,9 @@ function PicGrid({
   return (
     <div className="pic-grid-multi">
       {pics.slice(0, 9).map((p, i) => (
-        <img
+        <GridImage
           key={i}
           src={imgProxy(p)}
-          alt=""
-          referrerPolicy="no-referrer"
-          loading="lazy"
-          decoding="async"
           onClick={() => onPreview(i)}
           onContextMenu={(e) => onContextMenuPic?.(e, i)}
           className="pic-clickable"
@@ -151,16 +136,44 @@ function PicGrid({
 }
 
 function VideoPlayer({ url, cover }: { url: string; cover?: string }) {
+  const [src, setSrc] = useState(() => imgProxy(url));
+  const [failed, setFailed] = useState(false);
+
+  // 同一条卡片被复用展示别的微博时，复位视频源与失败态
+  useEffect(() => {
+    setSrc(imgProxy(url));
+    setFailed(false);
+  }, [url]);
+
+  // 高清流偶尔被代理缓存到半截响应，换一个带时间戳的 URL 重新走一遍代理
+  function retry() {
+    const base = imgProxy(url);
+    setFailed(false);
+    setSrc(`${base}${base.includes("?") ? "&" : "?"}_retry=${Date.now()}`);
+  }
+
   return (
     <div className="weibo-video-box">
       <video
+        key={src}
         className="weibo-video-element"
         controls
         playsInline
         preload="none"
-        src={imgProxy(url)}
+        src={src}
         poster={cover ? imgProxy(cover) : undefined}
+        onError={() => setFailed(true)}
       />
+      {failed && (
+        <button
+          type="button"
+          className="video-error-overlay"
+          onClick={retry}
+          title="重新加载视频"
+        >
+          视频加载失败，点此重试
+        </button>
+      )}
     </div>
   );
 }

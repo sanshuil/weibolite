@@ -7,7 +7,7 @@ import {
   IconRefresh,
   IconSearch,
 } from "../components/Icons";
-import type { LightboxState } from "../components/Lightbox";
+import type { LightboxSetter } from "../components/Lightbox";
 import JikePostCard from "../components/JikePostCard";
 import ViewToolbar from "../components/ViewToolbar";
 import WeiboCard from "../components/WeiboCard";
@@ -25,7 +25,7 @@ interface Props {
   onOpenUserByName?: (name: string) => void;
   onOpenTopic?: (topic: string) => void;
   onOpenUrl?: (url: string) => void;
-  onOpenLightbox?: (state: LightboxState) => void;
+  onOpenLightbox?: LightboxSetter;
   sidebarCollapsed?: boolean;
   onToggleSidebar?: () => void;
   onOpenCompose?: () => void;

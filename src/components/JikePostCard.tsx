@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { api, prettyTime } from "../lib/api";
+import { useEffect, useState } from "react";
+import { api, jikeThumb, prettyTime } from "../lib/api";
 import { copyImageToClipboard, copyPlainText, showContextMenu } from "../lib/contextMenuBus";
 import type { JikeCommentItem, JikePostItem } from "../lib/types";
 import type { ContextMenuEntry } from "./ContextMenu";
@@ -13,10 +13,98 @@ import {
   IconTag,
 } from "./Icons";
 import { buildGallery, type LightboxState } from "./Lightbox";
+import GridImage from "./GridImage";
 import WeiboEmoji from "./WeiboEmoji";
 
 const DEFAULT_AVATAR =
   "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='50' fill='%233a3a3c'/%3E%3Ccircle cx='50' cy='38' r='18' fill='%238e8e93'/%3E%3Cpath d='M22 82 C22 64 36 58 50 58 C64 58 78 64 78 82 Z' fill='%238e8e93'/%3E%3C/svg%3E";
+
+interface JikeVideoProps {
+  video: string | null | undefined;
+  cover?: string | null;
+  postId?: string;
+  postType?: string;
+  onToast: (msg: string) => void;
+}
+
+/** 即刻视频：签名直链会过期，失败时自动换一条新鲜直链再试一次 */
+function JikeVideo({ video, cover, postId, postType, onToast }: JikeVideoProps) {
+  const [src, setSrc] = useState(video || "");
+  const [reloadKey, setReloadKey] = useState(0);
+  const [retried, setRetried] = useState(false);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setSrc(video || "");
+    setReloadKey(0);
+    setRetried(false);
+    setFailed(false);
+  }, [video]);
+
+  function markExpired() {
+    setFailed(true);
+    onToast("视频链接已过期，请下拉刷新");
+  }
+
+  async function refreshVideo() {
+    if (!postId) {
+      markExpired();
+      return;
+    }
+    try {
+      const fresh = await api.jikeGetVideoUrl(postId, postType || null);
+      if (fresh) {
+        setSrc(fresh);
+        // 直链没变时也要重新挂载 video，否则浏览器不会再次发起请求
+        setReloadKey((n) => n + 1);
+        setFailed(false);
+      } else {
+        markExpired();
+      }
+    } catch {
+      markExpired();
+    }
+  }
+
+  function handleVideoError() {
+    if (!postId || retried) {
+      // 没有 id/type 或已自动重试过：交给用户下拉刷新，不再无限重试
+      markExpired();
+      return;
+    }
+    setRetried(true);
+    void refreshVideo();
+  }
+
+  return (
+    <div className="jike-video-box">
+      <video
+        key={`${src}-${reloadKey}`}
+        controls
+        playsInline
+        preload="none"
+        src={src || undefined}
+        poster={cover || undefined}
+        ref={(el) => el?.setAttribute("referrerPolicy", "no-referrer")}
+        className="jike-video"
+        onError={() => void handleVideoError()}
+      />
+      {failed && (
+        <button
+          type="button"
+          className="video-error-overlay"
+          onClick={() => {
+            setFailed(false);
+            void refreshVideo();
+          }}
+          title="重新获取视频直链"
+        >
+          视频链接已过期，点此重试
+        </button>
+      )}
+    </div>
+  );
+}
 
 interface Props {
   p: JikePostItem;
@@ -182,6 +270,7 @@ export default function JikePostCard({
       {
         label: "查看大图",
         icon: <IconImage size={13} />,
+        disabled: !onOpenLightbox && !onPreviewImage,
         onSelect: () => {
           if (onOpenLightbox) {
             onOpenLightbox(buildGallery(pics.slice(0, 9), idx, false));
@@ -323,13 +412,11 @@ export default function JikePostCard({
           {p.target.pictures.length > 0 && (
             <div className={`jike-pic-grid count-${Math.min(p.target.pictures.length, 9)}`}>
               {p.target.pictures.slice(0, 9).map((pic, idx) => (
-                <img
+                <GridImage
                   key={idx}
-                  src={pic}
-                  alt=""
+                  src={jikeThumb(pic, p.target!.pictures.length === 1 ? 720 : 480)}
+                  fallbackSrc={pic}
                   className="jike-pic-item clickable"
-                  loading="lazy"
-                  decoding="async"
                   onClick={() => {
                     if (onOpenLightbox) {
                       onOpenLightbox(buildGallery(p.target!.pictures.slice(0, 9), idx, false));
@@ -343,16 +430,13 @@ export default function JikePostCard({
             </div>
           )}
           {p.target.video_url && (
-            <div className="jike-video-box">
-              <video
-                controls
-                playsInline
-                preload="none"
-                src={p.target.video_url}
-                poster={p.target.video_cover || undefined}
-                className="jike-video"
-              />
-            </div>
+            <JikeVideo
+              video={p.target.video_url}
+              cover={p.target.video_cover}
+              postId={p.target.id}
+              postType="ORIGINAL_POST"
+              onToast={onToast}
+            />
           )}
         </div>
       )}
@@ -360,13 +444,11 @@ export default function JikePostCard({
       {p.pictures.length > 0 && (
         <div className={`jike-pic-grid count-${Math.min(p.pictures.length, 9)}`}>
           {p.pictures.slice(0, 9).map((pic, idx) => (
-            <img
+            <GridImage
               key={idx}
-              src={pic}
-              alt=""
+              src={jikeThumb(pic, p.pictures.length === 1 ? 720 : 480)}
+              fallbackSrc={pic}
               className="jike-pic-item clickable"
-              loading="lazy"
-              decoding="async"
               onClick={() => {
                 if (onOpenLightbox) {
                   onOpenLightbox(buildGallery(p.pictures.slice(0, 9), idx, false));
@@ -381,16 +463,13 @@ export default function JikePostCard({
       )}
 
       {p.video_url && (
-        <div className="jike-video-box">
-          <video
-            controls
-            playsInline
-            preload="none"
-            src={p.video_url}
-            poster={p.video_cover || undefined}
-            className="jike-video"
-          />
-        </div>
+        <JikeVideo
+          video={p.video_url}
+          cover={p.video_cover}
+          postId={p.id}
+          postType={p.post_type}
+          onToast={onToast}
+        />
       )}
 
       <div className="jike-post-foot">

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { IconCompose, IconRefresh } from "../components/Icons";
 import JikePostCard from "../components/JikePostCard";
-import type { LightboxState } from "../components/Lightbox";
+import type { LightboxSetter } from "../components/Lightbox";
 import ViewToolbar from "../components/ViewToolbar";
 import WeiboCard from "../components/WeiboCard";
 import { TopicFeedView } from "./TopicFeedView";
@@ -16,7 +16,7 @@ interface Props {
   onOpenUserByName?: (name: string) => void;
   onOpenTopic?: (topic: string) => void;
   onOpenUrl?: (url: string) => void;
-  onOpenLightbox?: (state: LightboxState) => void;
+  onOpenLightbox?: LightboxSetter;
   /** 外部刷新触发序号（⌘R 或更新配置/关注状态后） */
   reloadSeq?: number;
   sidebarCollapsed?: boolean;
