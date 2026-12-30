@@ -13,6 +13,34 @@ fn default_monitor_interval() -> u64 {
     25
 }
 
+fn default_watch_max_pages() -> u32 {
+    30
+}
+
+/// 关注列表检查名单里的一位博主
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct WatchTarget {
+    pub uid: String,
+    #[serde(default)]
+    pub name: String,
+}
+
+/// 默认名单：孤烟暮蝉（与 weibo-following-law-label 脚本保持一致）
+fn default_watch_list() -> Vec<WatchTarget> {
+    vec![WatchTarget {
+        uid: "2150758415".into(),
+        name: "孤烟暮蝉".into(),
+    }]
+}
+
+/// 本地屏蔽名单里的一位用户
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct BlockTarget {
+    pub uid: String,
+    #[serde(default)]
+    pub name: String,
+}
+
 /// 全部持久化配置（保存在 App 数据目录 config.json）
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct Config {
@@ -36,6 +64,30 @@ pub struct Config {
     /// 后台巡检间隔秒数（10–120，默认 25 秒）
     #[serde(default = "default_monitor_interval")]
     pub archive_monitor_interval_secs: u64,
+    /// 是否开启「关注列表检查」：在用户名旁标注关注名单命中结果
+    #[serde(default = "default_true")]
+    pub watch_enabled: bool,
+    /// 自动检测：true=卡片进入视野即排队检查；false=鼠标悬停用户名时才检查（省请求）
+    #[serde(default = "default_true")]
+    pub watch_auto: bool,
+    /// 关注名单（uid + 昵称，UID 精确匹配）
+    #[serde(default = "default_watch_list")]
+    pub watch_list: Vec<WatchTarget>,
+    /// 白名单 uid：跳过检查、不打标
+    #[serde(default)]
+    pub watch_whitelist: Vec<String>,
+    /// 单个用户的关注列表分页检查上限（每页约 20 人，默认 30 页 ≈ 600 人）
+    #[serde(default = "default_watch_max_pages")]
+    pub watch_max_pages: u32,
+    /// 是否开启「查成分」信号源打分（111 人矩阵，参考 weibo-follow-law）
+    #[serde(default = "default_true")]
+    pub radar_enabled: bool,
+    /// 打分敏感度：loose / standard / strict（warn 阈值 3.25 / 2.85 / 2.5）
+    #[serde(default)]
+    pub radar_sensitivity: String,
+    /// 本地屏蔽名单：卡片折叠隐藏，可从微博官方黑名单一键导入
+    #[serde(default)]
+    pub block_list: Vec<BlockTarget>,
 }
 
 impl Config {

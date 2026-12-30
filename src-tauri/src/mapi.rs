@@ -660,8 +660,10 @@ fn extract_uid_from_url(url: &str) -> Option<String> {
     None
 }
 
-/// 通过 m.weibo.cn/n/<昵称> 的 302 跳转解析用户 uid（@提及里只有昵称没有 uid）
-pub async fn resolve_user_by_name(name: &str) -> Result<String, String> {
+/// 昵称 → uid：通过 m.weibo.cn/n/<昵称> 的 302 跳转解析（@提及里只有昵称没有 uid）。
+/// 2026-12 起不带登录 Cookie 请求 m.weibo.cn/n/ 会被 302 踢到访客验证页
+/// （visitor.passport.weibo.cn），拿不到 /u/ 跳转，所以必须带上登录 Cookie。
+pub async fn resolve_user_by_name(state: &Arc<AppState>, name: &str) -> Result<String, String> {
     static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
     let client = CLIENT.get_or_init(|| {
         reqwest::Client::builder()
@@ -672,11 +674,17 @@ pub async fn resolve_user_by_name(name: &str) -> Result<String, String> {
             .build()
             .expect("failed to build http client")
     });
+    let cookie = state.cfg().web_cookie().to_string();
+    // path_segments 逐段编码（昵称可含中文/空格/特殊字符）
     let mut url = reqwest::Url::parse("https://m.weibo.cn/n/").map_err(|e| e.to_string())?;
     url.path_segments_mut()
         .map_err(|_| "URL 路径解析失败".to_string())?
         .push(name);
-    let resp = client.get(url).send().await.map_err(|e| e.to_string())?;
+    let mut req = client.get(url);
+    if !cookie.is_empty() {
+        req = req.header("Cookie", &cookie);
+    }
+    let resp = req.send().await.map_err(|e| e.to_string())?;
     let final_url = resp.url().to_string();
     if let Some(uid) = extract_uid_from_url(&final_url) {
         return Ok(uid);
@@ -689,6 +697,9 @@ pub async fn resolve_user_by_name(name: &str) -> Result<String, String> {
         if !digits.is_empty() {
             return Ok(digits);
         }
+    }
+    if final_url.contains("visitor") {
+        return Err("微博登录已过期，请到「设置」页重新登录后重试".into());
     }
     Err(format!("未能从 {final_url} 解析出用户 uid"))
 }

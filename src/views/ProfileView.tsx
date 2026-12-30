@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, imgProxy, sortByTimeDesc } from "../lib/api";
+import { followCheck, type CheckRecord } from "../lib/followCheck";
 import type { UserProfile, WeiboItem } from "../lib/types";
 import { IconChevronLeft } from "../components/Icons";
 import type { LightboxState } from "../components/Lightbox";
@@ -38,6 +39,8 @@ export default function ProfileView({
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [followBusy, setFollowBusy] = useState(false);
+  const [insight, setInsight] = useState<CheckRecord | null>(null);
+  const [insightLoading, setInsightLoading] = useState(false);
   const sentinelRef = useRef<HTMLDivElement>(null);
 
   // 首次（或切换用户）加载：资料 + 第一页微博
@@ -61,6 +64,27 @@ export default function ProfileView({
       })
       .finally(() => {
         if (alive) setLoading(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [uid]);
+
+  // 关注画像：扫描该用户的可见关注列表，统计话题浓度（后台排队，约需几十秒）
+  useEffect(() => {
+    let alive = true;
+    setInsight(null);
+    if (!uid) return () => {
+      alive = false;
+    };
+    setInsightLoading(true);
+    followCheck
+      .checkOnce(uid)
+      .then((rec) => {
+        if (alive) setInsight(rec ?? null);
+      })
+      .finally(() => {
+        if (alive) setInsightLoading(false);
       });
     return () => {
       alive = false;
@@ -196,6 +220,71 @@ export default function ProfileView({
                 <b>{profile.followers_count || "0"}</b> 粉丝
               </span>
             </div>
+
+            {/* 关注画像：话题浓度（关键词分类，只描述样本） */}
+            {insightLoading && (
+              <div className="profile-insight">
+                <div className="profile-insight-title">关注画像 · 扫描中…</div>
+                <div className="profile-insight-note">
+                  正在逐页读取可见关注列表（限流扫描，约需几十秒）
+                </div>
+              </div>
+            )}
+            {!insightLoading && insight && (insight.concentration || insight.radar) && (
+              <div className="profile-insight">
+                <div className="profile-insight-title">
+                  关注画像 · 已扫 {insight.scanned} 位可见关注
+                  {insight.radar && insight.radar.hits.length > 0 && (
+                    <span className={`profile-insight-radar ${insight.radar.level}`}>
+                      {insight.radar.level === "high" ? "高倾向" : "倾向参考"} {insight.radar.score}
+                    </span>
+                  )}
+                </div>
+                {insight.concentration &&
+                insight.concentration.categories.length > 0 ? (
+                  <div className="profile-insight-bars">
+                    {insight.concentration.categories.map((c) => (
+                      <div key={c.id} className="insight-bar-row" title={`${c.label}：${c.members.map((m) => m.name).slice(0, 8).join("、")}${c.members.length > 8 ? " 等" : ""}`}>
+                        <span className="insight-bar-label">{c.label}</span>
+                        <div className="insight-bar-track">
+                          <div
+                            className="insight-bar-fill"
+                            style={{ width: `${Math.max(2, Math.min(100, c.ratio * 100))}%` }}
+                          />
+                        </div>
+                        <span className="insight-bar-value">
+                          {(c.ratio * 100).toFixed(1)}% · {c.count} 人
+                        </span>
+                      </div>
+                    ))}
+                    {insight.concentration.media.count > 0 && (
+                      <div className="profile-insight-note">
+                        另有综合媒体 {insight.concentration.media.count} 人（
+                        {(insight.concentration.media.ratio * 100).toFixed(1)}%，灰灯单列不计入浓度）
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="profile-insight-note">
+                    五类时政领域命中 0 人
+                    {insight.radar && insight.radar.hits.length > 0
+                      ? `；信号源命中 ${insight.radar.hits.length} 人（共同关注免计分 ${insight.radar.sharedCount}）`
+                      : ""}
+                  </div>
+                )}
+                {insight.radar && insight.radar.hits.length > 0 && (
+                  <div className="profile-insight-note">
+                    信号源：{insight.radar.hits.map((h) => h.name).join("、")}
+                    {insight.radar.sharedCount > 0
+                      ? `（另 ${insight.radar.sharedCount} 位共同关注免计分）`
+                      : ""}
+                  </div>
+                )}
+                <div className="profile-insight-note">
+                  {insight.reason} · 关键词会误判，仅作参考
+                </div>
+              </div>
+            )}
           </div>
         )}
 

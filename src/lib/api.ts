@@ -9,6 +9,8 @@ import type {
   ChatSearchRequest,
   CommentItem,
   Config,
+  FilteredUser,
+  FollowingPage,
   HotSearchItem,
   JikeAccount,
   JikeCommentsPage,
@@ -98,6 +100,12 @@ export const api = {
   /** 关注 / 取关 */
   setFollow: (uid: string, follow: boolean) =>
     invoke<void>("set_follow", { uid, follow }),
+  /** 关注列表检查：拉取某用户可见关注列表的一页 */
+  getFollowingPage: (uid: string, page: number) =>
+    invoke<FollowingPage>("get_following_page", { uid, page }),
+  /** 拉取微博官方屏蔽名单的一页（本地屏蔽降噪：一键导入用） */
+  getFilteredUsers: (page: number) =>
+    invoke<[FilteredUser[], boolean]>("get_filtered_users", { page }),
   /** 展开长文全文（传回纯文本，带换行） */
   getFullText: (id: string) => invoke<string>("get_full_text", { id }),
   /** 展开转发原微博全文（优先用 retweetedId，缺失时自动通过 parentId 反查） */

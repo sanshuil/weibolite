@@ -17,6 +17,8 @@ import {
 import { buildGallery, toLargePic, type LightboxState } from "./Lightbox";
 import GridImage from "./GridImage";
 import RichText from "./RichText";
+import FollowBadge from "./FollowBadge";
+import { followCheck } from "../lib/followCheck";
 
 const DEFAULT_AVATAR = "https://h5.sinaimg.cn/upload/108/1866/2022/11/02/default_avatar_male_180.png";
 
@@ -210,6 +212,20 @@ export default function WeiboCard({
   const [loadingRtFull, setLoadingRtFull] = useState(false);
   // 本地归档的编辑历史版本展开对比
   const [showEditHistory, setShowEditHistory] = useState(false);
+  // 本地屏蔽折叠：被屏蔽作者默认折叠为一条提示，点开可看原文
+  const [unfolded, setUnfolded] = useState(false);
+  const [blockSig, setBlockSig] = useState(() => followCheck.getBlocked().size);
+  useEffect(
+    () =>
+      followCheck.subscribe(() => {
+        setBlockSig(followCheck.getBlocked().size);
+      }),
+    []
+  );
+  const blockedAuthor = followCheck.isBlocked(w.user_id);
+  const blockedRt = followCheck.isBlocked(w.retweeted_user_id);
+  const folded = (blockedAuthor || blockedRt) && !unfolded;
+  const foldedName = blockedAuthor ? w.user_name : w.retweeted_user || "";
 
   const mainParsed = stripResidualTruncateTail(w.text);
   const isMainLong = Boolean(w.is_long) || mainParsed.hadTail;
@@ -484,6 +500,63 @@ export default function WeiboCard({
         icon: <IconUser size={13} />,
         onSelect: openAuthor,
       });
+      if (w.user_id) {
+        const blocked = followCheck.isBlocked(w.user_id);
+        items.push({
+          label: `查成分 @${w.user_name}`,
+          icon: <IconUser size={13} />,
+          onSelect: async () => {
+            onToast(`正在查 @${w.user_name} 的成分（逐页扫描关注列表，约需几十秒）…`);
+            try {
+              const rec = await followCheck.checkOnce(w.user_id);
+              if (!rec || rec.status === "error") {
+                onToast(`查成分失败：${rec?.reason ?? "未知错误"}`);
+                return;
+              }
+              const r = rec.radar;
+              const parts: string[] = [`已扫 ${rec.scanned} 位关注`];
+              if (r && r.hits.length > 0) {
+                parts.push(`分数 ${r.score}（红${r.counts.red}/黄${r.counts.yellow}/灰${r.counts.gray}）`);
+                parts.push(
+                  r.hits
+                    .slice()
+                    .sort((a, b) => b.weight - a.weight)
+                    .slice(0, 4)
+                    .map((h) => h.name)
+                    .join("、")
+                );
+              } else {
+                parts.push("未命中信号源");
+              }
+              const c = rec.concentration;
+              const topCats = (c?.categories ?? []).slice(0, 2);
+              if (topCats.length > 0) {
+                parts.push(
+                  `浓度：${topCats.map((x) => `${x.label} ${(x.ratio * 100).toFixed(0)}%`).join(" / ")}`
+                );
+              }
+              if (rec.matches.length > 0) {
+                parts.push(`名单命中：${rec.matches.map((m) => m.name).join("、")}`);
+              }
+              onToast(`@${w.user_name} 查成分：${parts.join(" · ")}`);
+            } catch (e) {
+              onToast(`查成分失败：${e}`);
+            }
+          },
+        });
+        items.push({
+          label: blocked ? `取消屏蔽 @${w.user_name}` : `屏蔽 @${w.user_name}（本地折叠）`,
+          icon: <IconShield size={13} />,
+          onSelect: async () => {
+            try {
+              await followCheck.setBlocked(w.user_id, blocked ? null : w.user_name);
+              onToast(blocked ? `已取消屏蔽 @${w.user_name}` : `已屏蔽 @${w.user_name}，相关卡片将折叠`);
+            } catch (err) {
+              onToast(`操作失败：${err}`);
+            }
+          },
+        });
+      }
     }
 
     if (w.pics.length > 0 && onOpenLightbox) {
@@ -497,8 +570,52 @@ export default function WeiboCard({
     showContextMenu(e, items);
   }
 
+  if (folded) {
+    return (
+      <article
+        className="weibo card blocked-card"
+        data-block-sig={blockSig}
+        onContextMenu={handleCardContextMenu}
+      >
+        <button
+          type="button"
+          className="blocked-fold-bar"
+          onClick={() => setUnfolded(true)}
+          title="点击展开原文"
+        >
+          <IconShield size={13} />
+          <span>
+            已屏蔽 @{foldedName} · {blockedAuthor ? "作者" : "转发作者"}已加入本地屏蔽名单
+          </span>
+          <span className="blocked-fold-expand">点击展开原文</span>
+        </button>
+      </article>
+    );
+  }
+
   return (
-    <article className="weibo card" onContextMenu={handleCardContextMenu}>
+    <article className="weibo card" data-block-sig={blockSig} onContextMenu={handleCardContextMenu}>
+      {(blockedAuthor || blockedRt) && (
+        <div className="blocked-notice">
+          <IconShield size={12} />
+          <span>包含已屏蔽用户 @{foldedName} · 已临时展开</span>
+          <button type="button" className="blocked-unblock-btn" onClick={() => setUnfolded(false)}>
+            重新折叠
+          </button>
+          {blockedAuthor && w.user_id && (
+            <button
+              type="button"
+              className="blocked-unblock-btn"
+              onClick={async () => {
+                await followCheck.setBlocked(w.user_id, null);
+                onToast(`已取消屏蔽 @${w.user_name}`);
+              }}
+            >
+              取消屏蔽
+            </button>
+          )}
+        </div>
+      )}
       <div className="weibo-head">
         <img
           className="avatar clickable"
@@ -516,9 +633,21 @@ export default function WeiboCard({
         />
         <div className="weibo-head-info">
           <div className="uname-row">
-            <span className="uname clickable" onClick={openAuthor}>
+            <span
+              className="uname clickable"
+              onClick={openAuthor}
+              onMouseEnter={() => {
+                // 手动模式（自动检测关闭）：悬停用户名才触发检查；已关注作者豁免
+                if (w.user_id && !followCheck.isAuto()) {
+                  followCheck.ensureCheck(w.user_id, { following });
+                }
+              }}
+            >
               {w.user_name}
             </span>
+            {w.user_id && (
+              <FollowBadge uid={w.user_id} name={w.user_name} following={following} />
+            )}
             {w.user_id && (
               <button
                 className={`follow-btn ${following ? "following" : ""}`}
@@ -614,6 +743,9 @@ export default function WeiboCard({
           <b className="rt-link rt-user" onClick={openRtUser}>
             @{w.retweeted_user}
           </b>
+          {w.retweeted_user_id && (
+            <FollowBadge uid={w.retweeted_user_id} name={w.retweeted_user ?? undefined} />
+          )}
           {rtExpanded && rtFullText ? (
             <div className="rt-text full-text">
               <RichText html={rtFullText} {...rtHandlers} />

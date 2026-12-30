@@ -12,6 +12,8 @@ import {
 } from "../components/Icons";
 import ViewToolbar from "../components/ViewToolbar";
 import { api } from "../lib/api";
+import { followCheck, parseTargets, targetsToText, whitelistToText } from "../lib/followCheck";
+import { RADAR_SOURCES, RADAR_CATEGORY_META } from "../lib/radarSources";
 import type { DensityMode, ThemeMode, UiPreferences } from "../lib/preferences";
 import type { AgentStatus, ArchiveStats, Config, JikeAccount } from "../lib/types";
 
@@ -41,6 +43,39 @@ export default function Settings({
   const jikeLoginPending = useRef(false);
   const [saving, setSaving] = useState(false);
   const [showCookieEditor, setShowCookieEditor] = useState(false);
+  const [watchText, setWatchText] = useState("");
+  const [whiteText, setWhiteText] = useState("");
+  const [watchParseError, setWatchParseError] = useState<string | null>(null);
+  const [importingBlacklist, setImportingBlacklist] = useState(false);
+  const [radarProbeUid, setRadarProbeUid] = useState("");
+  const [radarProbing, setRadarProbing] = useState(false);
+  const [radarProbeResult, setRadarProbeResult] = useState<string | null>(null);
+  const [showRadarSources, setShowRadarSources] = useState(false);
+
+  /** 一键导入微博官方黑名单到本地屏蔽名单（分页拉全量，去重合并） */
+  async function importOfficialBlacklist() {
+    setImportingBlacklist(true);
+    try {
+      const merged = new Map<string, string>(
+        (cfg?.block_list ?? []).map((b) => [b.uid, b.name])
+      );
+      for (let page = 1; page <= 50; page++) {
+        const [users, hasMore] = await api.getFilteredUsers(page);
+        for (const u of users) merged.set(u.uid, u.name || u.uid);
+        if (!hasMore || users.length === 0) break;
+      }
+      const list = [...merged.entries()].map(([uid, name]) => ({ uid, name }));
+      if (!cfg) throw new Error("配置未加载");
+      await api.saveConfig({ ...cfg, block_list: list });
+      await followCheck.refreshConfig();
+      setCfg({ ...cfg, block_list: list });
+      onToast(`已导入官方黑名单（共 ${list.length} 人，含原有名单）`);
+    } catch (e) {
+      onToast(`导入失败：${e}`);
+    } finally {
+      setImportingBlacklist(false);
+    }
+  }
   const [cookieCheck, setCookieCheck] = useState<{
     ok: boolean;
     uid: string;
@@ -52,6 +87,8 @@ export default function Settings({
     try {
       const c = await api.getConfig();
       setCfg(c);
+      setWatchText(targetsToText(c.watch_list ?? []));
+      setWhiteText(whitelistToText(c.watch_whitelist ?? []));
       const stat = await api.agentStatus();
       setAgentStat(stat);
       try {
@@ -120,9 +157,40 @@ export default function Settings({
 
   async function handleSave() {
     if (!cfg) return;
+    // 关注名单 / 白名单：先把文本解析回结构化配置，解析失败则中止保存
+    const parsed = parseTargets(watchText);
+    if (parsed.error) {
+      setWatchParseError(parsed.error);
+      onToast(`关注名单有误：${parsed.error}`);
+      return;
+    }
+    const whitelist: string[] = [];
+    for (const [index, line] of whiteText.split(/\r?\n/).entries()) {
+      if (!line.trim()) continue;
+      const value = line.trim().split(/[\s,，]+/)[0];
+      if (/^\d{5,20}$/.test(value)) {
+        whitelist.push(value);
+      } else {
+        const m = value.match(/weibo\.(?:com|cn)\/(?:u\/|profile\/)?(\d{5,20})\/?$/);
+        if (!m) {
+          const err = `白名单第 ${index + 1} 行需要 UID 或微博主页链接`;
+          setWatchParseError(err);
+          onToast(`白名单有误：${err}`);
+          return;
+        }
+        whitelist.push(m[1]);
+      }
+    }
+    const next = {
+      ...cfg,
+      watch_list: parsed.targets,
+      watch_whitelist: [...new Set(whitelist)],
+    };
+    setCfg(next);
     setSaving(true);
     try {
-      await api.saveConfig(cfg);
+      await api.saveConfig(next);
+      await followCheck.refreshConfig();
       onToast("配置已保存喵～");
       onConfigUpdated();
       const stat = await api.agentStatus();
@@ -332,6 +400,293 @@ export default function Settings({
                         onChange={(e) => setCfg({ ...cfg, cookie: e.target.value })}
                       />
                     )}
+                  </div>
+                </div>
+              </section>
+
+              {/* 关注列表检查 */}
+              <section className="mac-settings-group">
+                <h2 className="mac-settings-heading">
+                  <IconShield size={13} />
+                  <span>关注列表检查</span>
+                </h2>
+                <div className="mac-inset-list">
+                  <div className="mac-setting-row">
+                    <div className="mac-setting-label">
+                      <div className="mac-setting-title">启用关注列表检查</div>
+                      <div className="mac-setting-desc">
+                        检查时间线用户的可见关注列表，命中名单博主时在用户名旁显示「关注列表用户」标签；本人与已关注的作者自动豁免
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className={`secondary ${cfg.watch_enabled ? "active" : ""}`}
+                      onClick={() => setCfg({ ...cfg, watch_enabled: !cfg.watch_enabled })}
+                    >
+                      {cfg.watch_enabled ? "已开启" : "已关闭"}
+                    </button>
+                  </div>
+
+                  <div className="mac-setting-row">
+                    <div className="mac-setting-label">
+                      <div className="mac-setting-title">自动检测</div>
+                      <div className="mac-setting-desc">
+                        开启后卡片进入视野即排队检查；关闭后仅在你把鼠标悬停到用户名上时才检查，更省请求
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className={`secondary ${cfg.watch_auto !== false ? "active" : ""}`}
+                      onClick={() =>
+                        setCfg({ ...cfg, watch_auto: cfg.watch_auto === false })
+                      }
+                    >
+                      {cfg.watch_auto !== false ? "自动" : "手动"}
+                    </button>
+                  </div>
+
+                  <div className="mac-setting-row mac-setting-row-stack">
+                    <div className="mac-setting-row-top">
+                      <div className="mac-setting-label">
+                        <div className="mac-setting-title">关注名单</div>
+                        <div className="mac-setting-desc">
+                          每行一条：UID [昵称]，或数字主页链接。默认名单：孤烟暮蝉（2150758415）
+                        </div>
+                      </div>
+                    </div>
+                    <textarea
+                      className="mac-setting-textarea"
+                      rows={4}
+                      placeholder={"2150758415 孤烟暮蝉\nhttps://weibo.com/u/1234567890 某博主"}
+                      value={watchText}
+                      onChange={(e) => {
+                        setWatchText(e.target.value);
+                        setWatchParseError(null);
+                      }}
+                    />
+                    {watchParseError && (
+                      <div className="watch-parse-error">{watchParseError}</div>
+                    )}
+                  </div>
+
+                  <div className="mac-setting-row mac-setting-row-stack">
+                    <div className="mac-setting-row-top">
+                      <div className="mac-setting-label">
+                        <div className="mac-setting-title">白名单</div>
+                        <div className="mac-setting-desc">
+                          每行一个 UID 或数字主页链接：这些用户跳过检查、不显示标签
+                        </div>
+                      </div>
+                    </div>
+                    <textarea
+                      className="mac-setting-textarea"
+                      rows={3}
+                      placeholder={"1234567890"}
+                      value={whiteText}
+                      onChange={(e) => {
+                        setWhiteText(e.target.value);
+                        setWatchParseError(null);
+                      }}
+                    />
+                  </div>
+
+                  <div className="mac-setting-row">
+                    <div className="mac-setting-label">
+                      <div className="mac-setting-title">查成分（信号源打分）</div>
+                      <div className="mac-setting-desc">
+                        基于 111 位信号源博主的红/黄/灰三层矩阵打分，高倾向账号显示「倾向参考」标签；
+                        共同关注的信号源免计分
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className={`secondary ${cfg.radar_enabled !== false ? "active" : ""}`}
+                      onClick={() =>
+                        setCfg({ ...cfg, radar_enabled: cfg.radar_enabled === false })
+                      }
+                    >
+                      {cfg.radar_enabled !== false ? "已开启" : "已关闭"}
+                    </button>
+                  </div>
+
+                  <div className="mac-setting-row mac-setting-row-stack">
+                    <div className="mac-setting-row-top">
+                      <div className="mac-setting-label">
+                        <div className="mac-setting-title">查成分测试</div>
+                        <div className="mac-setting-desc">
+                          输入 UID 主动扫描该用户的可见关注并打分（右侧会显示结果摘要）
+                        </div>
+                      </div>
+                      <div className="mac-setting-control-inline">
+                        <input
+                          className="mac-setting-input short"
+                          style={{ textAlign: "left", width: 160 }}
+                          placeholder="输入 UID"
+                          value={radarProbeUid}
+                          onChange={(e) => setRadarProbeUid(e.target.value.replace(/\D/g, ""))}
+                        />
+                        <button
+                          type="button"
+                          className="secondary"
+                          disabled={radarProbing || radarProbeUid.length < 5}
+                          onClick={async () => {
+                            setRadarProbing(true);
+                            try {
+                              const rec = await followCheck.checkOnce(radarProbeUid);
+                              if (!rec || rec.status === "error") {
+                                setRadarProbeResult(`查询失败：${rec?.reason ?? "未知错误"}`);
+                                return;
+                              }
+                              const r = rec.radar;
+                              setRadarProbeResult(
+                                r && r.hits.length > 0
+                                  ? `分数 ${r.score} · ${r.level} · 红${r.counts.red}/黄${r.counts.yellow}/灰${r.counts.gray}（扫 ${rec.scanned} 人）`
+                                  : `未命中信号源（扫 ${rec.scanned} 位关注）`
+                              );
+                            } finally {
+                              setRadarProbing(false);
+                            }
+                          }}
+                        >
+                          {radarProbing ? "扫描中…" : "查成分"}
+                        </button>
+                      </div>
+                    </div>
+                    {radarProbeResult && (
+                      <div className="watch-parse-error" style={{ color: "var(--text-dim)" }}>
+                        {radarProbeResult}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="mac-setting-row">
+                    <div className="mac-setting-label">
+                      <div className="mac-setting-title">打分敏感度</div>
+                      <div className="mac-setting-desc">
+                        宽松仅提示高纯度多圈层共现（warn≥3.25）；标准推荐平衡（≥2.85）；严格更灵敏（≥2.5）
+                      </div>
+                    </div>
+                    <div className="mac-segmented">
+                      {(["loose", "standard", "strict"] as const).map((s) => (
+                        <button
+                          key={s}
+                          type="button"
+                          className={(cfg.radar_sensitivity ?? "standard") === s ? "active" : ""}
+                          onClick={() => setCfg({ ...cfg, radar_sensitivity: s })}
+                        >
+                          {s === "loose" ? "宽松" : s === "standard" ? "标准" : "严格"}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="mac-setting-row mac-setting-row-stack">
+                    <div className="mac-setting-row-top">
+                      <div className="mac-setting-label">
+                        <div className="mac-setting-title">
+                          信号源名单（{RADAR_SOURCES.length} 位博主，矩阵内置）
+                        </div>
+                        <div className="mac-setting-desc">
+                          红 T1 核心全额计分 · 黄 T2 中坚温和饱和 · 灰 T3 低权强封顶（单凭灰灯不触发预警）
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="secondary"
+                        onClick={() => setShowRadarSources((v) => !v)}
+                      >
+                        {showRadarSources ? "收起名单 ↑" : "查看名单 ↓"}
+                      </button>
+                    </div>
+                    {showRadarSources && (
+                      <div className="block-list-box">
+                        {(["T1", "T2", "T3"] as const).map((tier) => (
+                          <div key={tier}>
+                            <div
+                              className="block-list-item"
+                              style={{ fontWeight: 600, color: tier === "T1" ? "var(--danger)" : tier === "T2" ? "#d97706" : "var(--text-dim)" }}
+                            >
+                              {tier === "T1" ? "红 T1 核心" : tier === "T2" ? "黄 T2 中坚" : "灰 T3 伴生"}（
+                              {RADAR_SOURCES.filter((s) => s.tier === tier).length}）
+                            </div>
+                            {RADAR_SOURCES.filter((s) => s.tier === tier).map((s) => (
+                              <div key={s.id} className="block-list-item">
+                                <span className="block-list-name">{s.name}</span>
+                                <span className="block-list-uid">
+                                  {RADAR_CATEGORY_META[s.category]?.shortLabel ?? s.category}
+                                </span>
+                                <span className="block-list-uid">{s.uid}</span>
+                              </div>
+                            ))}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="mac-setting-row mac-setting-row-stack">
+                    <div className="mac-setting-row-top">
+                      <div className="mac-setting-label">
+                        <div className="mac-setting-title">本地屏蔽名单（{cfg.block_list?.length ?? 0} 人）</div>
+                        <div className="mac-setting-desc">
+                          名单内用户的卡片自动折叠降噪，可从微博官方黑名单一键导入；也可在卡片右键菜单屏蔽
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="secondary"
+                        disabled={importingBlacklist}
+                        onClick={importOfficialBlacklist}
+                      >
+                        {importingBlacklist ? "导入中…" : "导入官方黑名单"}
+                      </button>
+                    </div>
+                    {(cfg.block_list?.length ?? 0) > 0 && (
+                      <div className="block-list-box">
+                        {cfg.block_list!.map((b) => (
+                          <div key={b.uid} className="block-list-item">
+                            <span className="block-list-name">{b.name || b.uid}</span>
+                            <span className="block-list-uid">UID {b.uid}</span>
+                            <button
+                              type="button"
+                              className="block-list-remove"
+                              onClick={async () => {
+                                try {
+                                  await followCheck.setBlocked(b.uid, null);
+                                  onToast(`已取消屏蔽 ${b.name || b.uid}`);
+                                } catch (e) {
+                                  onToast(`操作失败：${e}`);
+                                }
+                              }}
+                            >
+                              移除
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="mac-setting-row">
+                    <div className="mac-setting-label">
+                      <div className="mac-setting-title">单用户分页上限</div>
+                      <div className="mac-setting-desc">
+                        每页约 20 位关注，30 页约覆盖 600 位可见关注
+                      </div>
+                    </div>
+                    <input
+                      className="mac-setting-input short"
+                      type="number"
+                      min={1}
+                      max={250}
+                      value={cfg.watch_max_pages ?? 30}
+                      onChange={(e) =>
+                        setCfg({
+                          ...cfg,
+                          watch_max_pages: Math.max(1, Math.min(250, Number(e.target.value) || 30)),
+                        })
+                      }
+                    />
                   </div>
                 </div>
               </section>

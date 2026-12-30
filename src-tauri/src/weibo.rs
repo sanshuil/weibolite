@@ -324,6 +324,224 @@ pub async fn mentions_web(
         .collect())
 }
 
+/// 关注列表检查：单个关注用户条目
+#[derive(Debug, Clone, Serialize)]
+pub struct FollowingUser {
+    pub uid: String,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verified_reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+/// 关注列表分页结果（weibo.com/ajax/friendships/friends）
+#[derive(Debug, Clone, Serialize)]
+pub struct FollowingPage {
+    pub ok: bool,
+    pub users: Vec<FollowingUser>,
+    /// 接口报错 / 需要验证时的提示（ok=false 时前端据此暂停队列）
+    pub message: Option<String>,
+    /// 该用户可见关注总数（接口不保证返回）
+    pub total: Option<i64>,
+    /// 下一页游标，"0" 或空表示没有更多
+    pub next_cursor: String,
+    /// 微博仅返回部分可见关注（有被过滤的关注）
+    pub has_filtered: bool,
+}
+
+/// 拉取某用户可见关注列表的一页（cookie + XSRF，带 X-Requested-With）。
+/// 接口路径与响应结构参考 weibo-following-law-label / weibo-cli：
+/// `data.users[]`（idstr/screen_name/verified_reason/description）、
+/// `data.total_number`、`data.next_cursor`、`data.has_filtered_attentions`。
+pub async fn following_page(
+    state: &Arc<AppState>,
+    cookie: &str,
+    uid: &str,
+    page: u32,
+) -> Result<FollowingPage, String> {
+    let uid = uid.trim();
+    if uid.is_empty() || !uid.chars().all(|c| c.is_ascii_digit()) {
+        return Err("无效的用户 UID".into());
+    }
+    let mut req = state
+        .http
+        .get("https://weibo.com/ajax/friendships/friends")
+        .header("Cookie", cookie)
+        .header("Referer", "https://weibo.com/")
+        .header("X-Requested-With", "XMLHttpRequest")
+        .header("Accept", "application/json, text/plain, */*")
+        .query(&[
+            ("uid", uid.to_string()),
+            ("page", page.to_string()),
+            ("count", "20".to_string()),
+        ]);
+    if let Some(t) = xsrf_token(cookie) {
+        req = req.header("X-XSRF-TOKEN", t);
+    }
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("拉取关注列表失败：{e}"))?;
+    let status = resp.status();
+    let v: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("解析关注列表响应失败（HTTP {status}）：{e}。通常是 cookie 失效"))?;
+
+    let ok = v.get("ok").and_then(|o| o.as_i64()).unwrap_or(-1) == 1;
+    if !ok {
+        let msg = v
+            .get("msg")
+            .or_else(|| v.get("message"))
+            .and_then(|m| m.as_str())
+            .unwrap_or("微博接口返回异常")
+            .to_string();
+        return Ok(FollowingPage {
+            ok: false,
+            users: vec![],
+            message: Some(msg),
+            total: None,
+            next_cursor: String::new(),
+            has_filtered: false,
+        });
+    }
+    let data = v.get("data").cloned().unwrap_or_else(|| v.clone());
+    let mut users = Vec::new();
+    for u in data
+        .get("users")
+        .and_then(|x| x.as_array())
+        .cloned()
+        .unwrap_or_default()
+    {
+        let uid_s = u
+            .get("idstr")
+            .or_else(|| u.get("id"))
+            .and_then(|x| {
+                if let Some(s) = x.as_str() {
+                    Some(s.to_string())
+                } else {
+                    x.as_i64().map(|n| n.to_string())
+                }
+            })
+            .unwrap_or_default();
+        if uid_s.is_empty() {
+            continue;
+        }
+        users.push(FollowingUser {
+            uid: uid_s,
+            name: u
+                .get("screen_name")
+                .and_then(|s| s.as_str())
+                .unwrap_or("")
+                .to_string(),
+            verified_reason: u
+                .get("verified_reason")
+                .and_then(|s| s.as_str())
+                .filter(|s| !s.is_empty())
+                .map(String::from),
+            description: u
+                .get("description")
+                .and_then(|s| s.as_str())
+                .filter(|s| !s.is_empty())
+                .map(String::from),
+        });
+    }
+    Ok(FollowingPage {
+        ok: true,
+        total: data.get("total_number").and_then(|t| t.as_i64()),
+        next_cursor: data
+            .get("next_cursor")
+            .map(|c| {
+                if let Some(s) = c.as_str() {
+                    s.to_string()
+                } else {
+                    c.as_i64().map(|n| n.to_string()).unwrap_or_default()
+                }
+            })
+            .unwrap_or_default(),
+        has_filtered: data
+            .get("has_filtered_attentions")
+            .and_then(|f| f.as_i64())
+            .unwrap_or(0)
+            != 0,
+        users,
+        message: None,
+    })
+}
+
+/// 微博官方屏蔽名单（黑名单）条目
+#[derive(Debug, Clone, Serialize)]
+pub struct FilteredUser {
+    pub uid: String,
+    pub name: String,
+}
+
+/// 拉取微博官方屏蔽名单的一页（weibo.com/ajax/setting/getFilteredUsers，cookie + XSRF）
+pub async fn filtered_users(
+    state: &Arc<AppState>,
+    cookie: &str,
+    page: u32,
+) -> Result<(Vec<FilteredUser>, bool), String> {
+    let mut req = state
+        .http
+        .get("https://weibo.com/ajax/setting/getFilteredUsers")
+        .header("Cookie", cookie)
+        .header("Referer", "https://weibo.com/")
+        .header("X-Requested-With", "XMLHttpRequest")
+        .header("Accept", "application/json, text/plain, */*")
+        .query(&[("page", page.to_string()), ("count", "20".to_string())]);
+    if let Some(t) = xsrf_token(cookie) {
+        req = req.header("X-XSRF-TOKEN", t);
+    }
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("拉取官方屏蔽名单失败：{e}"))?;
+    let status = resp.status();
+    let v: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("解析屏蔽名单响应失败（HTTP {status}）：{e}"))?;
+    let data = v.get("data").cloned().unwrap_or_else(|| v.clone());
+    let users = data
+        .get("users")
+        .and_then(|x| x.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let mut out = Vec::new();
+    for u in users {
+        let uid = u
+            .get("idstr")
+            .or_else(|| u.get("id"))
+            .and_then(|x| {
+                if let Some(s) = x.as_str() {
+                    Some(s.to_string())
+                } else {
+                    x.as_i64().map(|n| n.to_string())
+                }
+            })
+            .unwrap_or_default();
+        if uid.is_empty() {
+            continue;
+        }
+        out.push(FilteredUser {
+            uid,
+            name: u
+                .get("screen_name")
+                .and_then(|s| s.as_str())
+                .unwrap_or("")
+                .to_string(),
+        });
+    }
+    // total 字段存在时用它判断是否还有下一页
+    let has_more = match data.get("total") {
+        Some(t) if t.is_i64() => (page as i64) * 20 < t.as_i64().unwrap_or(0),
+        _ => out.len() >= 20,
+    };
+    Ok((out, has_more))
+}
+
 /// 将含 `<br>` 的微博长文 HTML 清洗为保留换行的纯文本
 fn html_to_plain_text(html: &str) -> String {
     let with_nl = html

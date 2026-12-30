@@ -225,6 +225,46 @@ export interface Config {
   archive_monitor_enabled?: boolean;
   /** 后台巡检间隔秒数 */
   archive_monitor_interval_secs?: number;
+  /** 是否开启「关注列表检查」（用户名旁标注名单命中） */
+  watch_enabled?: boolean;
+  /** 自动检测：false=悬停用户名时才检查 */
+  watch_auto?: boolean;
+  /** 关注名单（uid + 昵称） */
+  watch_list?: { uid: string; name: string }[];
+  /** 白名单 uid：跳过检查、不打标 */
+  watch_whitelist?: string[];
+  /** 单用户关注列表分页检查上限 */
+  watch_max_pages?: number;
+  /** 查成分信号源打分开关（111 人矩阵） */
+  radar_enabled?: boolean;
+  /** 打分敏感度：loose / standard / strict */
+  radar_sensitivity?: string;
+  /** 本地屏蔽名单：卡片折叠降噪 */
+  block_list?: { uid: string; name: string }[];
+}
+
+/** 微博官方屏蔽名单条目 */
+export interface FilteredUser {
+  uid: string;
+  name: string;
+}
+
+/** 关注列表检查：单个关注用户 */
+export interface FollowingUser {
+  uid: string;
+  name: string;
+  verified_reason?: string;
+  description?: string;
+}
+
+/** 关注列表分页结果（weibo.com/ajax/friendships/friends） */
+export interface FollowingPage {
+  ok: boolean;
+  users: FollowingUser[];
+  message?: string | null;
+  total?: number | null;
+  next_cursor: string;
+  has_filtered: boolean;
 }
 
 export interface AgentStatus {

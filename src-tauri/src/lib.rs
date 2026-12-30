@@ -283,8 +283,11 @@ async fn get_user_timeline(
 
 /// 昵称 → uid（点 @提及 / 评论者昵称进主页用）
 #[tauri::command]
-async fn resolve_user(name: String) -> Result<String, String> {
-    mapi::resolve_user_by_name(&name).await
+async fn resolve_user(
+    state: tauri::State<'_, Arc<AppState>>,
+    name: String,
+) -> Result<String, String> {
+    mapi::resolve_user_by_name(state.inner(), &name).await
 }
 
 /// 用系统默认浏览器打开外部链接（只允许 http/https）
@@ -497,6 +500,33 @@ async fn set_follow(
         return Err("尚未登录微博，请先到设置页一键登录".into());
     }
     mapi::set_follow(state.inner(), &uid, follow).await
+}
+
+/// 关注列表检查：拉取某用户可见关注列表的一页（前端引擎逐页排队检查）
+#[tauri::command]
+async fn get_following_page(
+    state: tauri::State<'_, Arc<AppState>>,
+    uid: String,
+    page: u32,
+) -> Result<weibo::FollowingPage, String> {
+    let cfg = state.cfg();
+    if !cfg.has_cookie() {
+        return Err("尚未登录微博，请先到设置页一键登录".into());
+    }
+    weibo::following_page(state.inner(), &cfg.web_cookie(), &uid, page).await
+}
+
+/// 拉取微博官方屏蔽名单的一页（本地屏蔽降噪：一键导入用）
+#[tauri::command]
+async fn get_filtered_users(
+    state: tauri::State<'_, Arc<AppState>>,
+    page: u32,
+) -> Result<(Vec<weibo::FilteredUser>, bool), String> {
+    let cfg = state.cfg();
+    if !cfg.has_cookie() {
+        return Err("尚未登录微博，请先到设置页一键登录".into());
+    }
+    weibo::filtered_users(state.inner(), &cfg.web_cookie(), page).await
 }
 
 /// 展开长文全文（「…全文」截断的微博用）
@@ -1828,6 +1858,8 @@ pub fn run() {
             comment_weibo,
             get_comments,
             set_follow,
+            get_following_page,
+            get_filtered_users,
             get_full_text,
             get_retweeted_full_text,
             get_user_page,
