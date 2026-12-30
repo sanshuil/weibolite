@@ -50,7 +50,7 @@ jobs:
         with:
           tagName: ${{ github.ref_name }}
           releaseName: "WeiboLite ${{ github.ref_name }}"
-          releaseDraft: true
+          releaseDraft: false
           prerelease: false
           args: --target aarch64-apple-darwin
 
@@ -61,6 +61,6 @@ jobs:
         with:
           tagName: ${{ github.ref_name }}
           releaseName: "WeiboLite ${{ github.ref_name }}"
-          releaseDraft: true
+          releaseDraft: false
           prerelease: false
           args: --target x86_64-apple-darwin
